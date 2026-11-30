@@ -58,7 +58,7 @@
 // define this for enabling coefficient monitor functions
 // #define COEFF_MONITOR 1
 
-#define AIRSPY_FMRADION_VERSION "20261017-0"
+#define AIRSPY_FMRADION_VERSION "20261130-0"
 
 // Flag to set graceful termination
 // in process_signals()
@@ -196,7 +196,8 @@ static void usage() {
       "  srate=<int>    IF sample rate in Hz.\n"
       "                 Depends on Airspy HF firmware and libairspyhf support\n"
       "                 Airspy HF firmware and library must support dynamic\n"
-      "                 sample rate query. (default 384000)\n"
+      "                 sample rate query.\n"
+      "                 (default 384000, or 768000 if 384000 is unavailable)\n"
       "  hf_att=<int>   HF attenuation level and AGC control\n"
       "                 0: enable AGC, no attenuation\n"
       "                 1 ~ 8: disable AGC, apply attenuation of value * 6dB\n"

@@ -276,16 +276,6 @@ bool AirspyHFSource::configure(const std::string &configurationStr) {
   int sampleRateIndex;
   uint32_t frequency = 100000000;
   uint8_t hfAttLevel = 0;
-
-  // Use 384ksps as the default value for the efficient FM broadcast
-  // reception.
-  sampleRateIndex = check_sampleRateIndex(384000);
-  if (sampleRateIndex == -1) {
-    m_error = "Invalid sample rate in AirspyHFSource::configure initialization";
-    m_sampleRate = 0;
-    return false;
-  }
-
   ConfigParser cp;
   ConfigParser::map_type m;
 
@@ -308,6 +298,22 @@ bool AirspyHFSource::configure(const std::string &configurationStr) {
       m_error = "Invalid sample rate";
       m_sampleRate = 0;
       return false;
+    }
+  } else {
+    // Setting default sampling rate if "srate" does not exist.
+    // For efficient FM broadcast reception, 384ksps is the best.
+    // But since the Firmware 6.0.0, Airspy HF+ dropped 384ksps support.
+    // 768ksps still remains, so 768ksps should be the second choice.
+    m_sampleRate = 384000;
+    sampleRateIndex = check_sampleRateIndex(m_sampleRate);
+    if (sampleRateIndex == -1) {
+      m_sampleRate = 768000;
+      sampleRateIndex = check_sampleRateIndex(m_sampleRate);
+      if (sampleRateIndex == -1) {
+        m_error = "Unable to set sample rate in AirspyHFSource::configure";
+        m_sampleRate = 0;
+        return false;
+      }
     }
   }
 

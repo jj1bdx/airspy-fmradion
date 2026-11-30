@@ -2,7 +2,7 @@
 
 # airspy-fmradion
 
-* Version 20261017-0
+* Version 20261130-0
 * For macOS and Linux
 
 ## Contributing
@@ -38,7 +38,7 @@ airspy-fmradion -t airspy -q \
 
 # 16-bit signed integer WAV output (pipe is not supported)
 airspy-fmradion -t airspyhf -q \
-    -c freq=82500000,srate=384000 \
+    -c freq=82500000 \
     -W output_s16_le.wav
 
 # 32-bit float WAV output (pipe is not supported)
@@ -215,7 +215,7 @@ USB DAC, against an analog FM radio receiving the same broadcast (macOS
 ## Airspy HF+ configuration options
 
 * `freq=<int>` Desired tune frequency in Hz. Valid range from 0 to 31M, and from 60M to 240M. (default 100M: `100000000`)
-* `srate=<int>` Device sample rate. `list` lists valid values and exits. (default `384000`). Valid values depend on the Airspy HF firmware. Airspy HF firmware and library must support dynamic sample rate query.
+* `srate=<int>` Device sample rate. `list` lists valid values and exits. (default `384000`, or `768000` if `384000` is unavailable). Valid values depend on the Airspy HF firmware. Airspy HF firmware and library must support dynamic sample rate query.
 * `hf_att=<int>` HF attenuation level and AGC control.
   * 0: enable AGC, no attenuation
   * 1 - 8: disable AGC, apply attenuation of value * 6dB

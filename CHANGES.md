@@ -40,6 +40,7 @@ Intel Mac hardware is no longer supported by airspy-fmradion, effective 20260914
 
 ## Changes (including requirement changes)
 
+* 20261130-0: fix for Airspy HF+: Airspy HF+ firmware 6.0.0 no longer supports the sampling rate of 384kHz, though it still supports 768kHz. The default rate choices have been expanded from 384kHz only to 384kHz and 768kHz to accommodate the change. Explicitly setting the rate with `srate` also works again on firmware 6.0.0.
 * dev-status-thread 20261010: First steps against PortAudio output disruption on macOS under heavy host load (the known limitation above). This implements proposals P1 to P3, plus P4 as experimental options, of doc/PORTAUDIO_DISRUPTION_20261010.md, which reviews the causes and ranks the remedies. Decoded audio is unchanged: verified bit-exact against the previous build for FM (default, `-E 36`), AM, and NBFM file decodes. The PortAudio (`-P`) path has been build-verified only and still needs a field test.
   * New `-v`/`--verbose` option: the status line also shows the `DataBuffer` queue size and its high-water mark, dropped queue blocks, PortAudio output underflows, the estimated output ring fill (current/maximum/capacity in milliseconds), and the samples the Airspy R2 or Airspy HF+ device reported dropped. PortAudio underflows (`paOutputUnderflowed`) were previously discarded without a trace.
   * A one-line summary of these counters is printed at exit unless `-q` is given.
