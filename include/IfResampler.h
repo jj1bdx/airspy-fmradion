@@ -36,7 +36,7 @@ public:
   static constexpr double req_atten = 140.0;
   // Construct IF IQ resampler.
   // input_rate : input sampling rate.
-  // output_rate: input sampling rate.
+  // output_rate: output sampling rate.
   IfResampler(const double input_rate, const double output_rate);
   // Process IQ samples.
   // converting input_rate to output_rate.
