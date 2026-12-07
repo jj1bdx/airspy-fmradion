@@ -230,6 +230,26 @@ static void badarg(const char *label) {
   exit(1);
 }
 
+// Return true if the libsndfile at run time can write MP3 (MPEG).
+// sf_format_check() accepts MPEG even when libsndfile was built without
+// LAME/mpg123, so enumerate the major formats instead.
+static bool sndfile_has_mp3_support() {
+  int count = 0;
+  if (sf_command(nullptr, SFC_GET_FORMAT_MAJOR_COUNT, &count, sizeof(count)) !=
+      0) {
+    return false;
+  }
+  for (int i = 0; i < count; ++i) {
+    SF_FORMAT_INFO info{};
+    info.format = i;
+    if (sf_command(nullptr, SFC_GET_FORMAT_MAJOR, &info, sizeof(info)) == 0 &&
+        info.format == SF_FORMAT_MPEG) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool get_device(std::vector<std::string> &devnames, DevType devtype,
                        std::unique_ptr<Source> &up_srcsdr, int devidx) {
   // Get device names.
@@ -824,6 +844,13 @@ int main(int argc, char **argv) {
     }
     break;
   case OutputMode::MP3_FMAUDIO:
+    if (!sndfile_has_mp3_support()) {
+      fmt::println(stderr,
+                   "ERROR: -C requires MP3 (MPEG Layer III) support, which {} "
+                   "lacks; rebuild libsndfile with LAME and mpg123",
+                   sf_version_string());
+      exit(1);
+    }
     audio_output = std::make_unique<SndfileOutput>(
         filename, pcmrate, stereo, SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III);
     fmt::println(stderr, "writing MP3 FM-broadcast audio samples to '{}'",
