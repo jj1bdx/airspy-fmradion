@@ -103,11 +103,9 @@ static void usage() {
       "  -G filename    Write audio data to RF64/WAV FLOAT_LE file\n"
       "                 use filename '-' to write to stdout\n"
       "                 (Pipe is not supported)\n"
-#if defined(LIBSNDFILE_MP3_ENABLED)
       "  -C filename    Write audio data to MP3 file\n"
       "                 of VBR -V 1 (experimental)\n"
       "                 use filename '-' to write to stdout\n"
-#endif // LIBSNDFILE_MP3_ENABLED
       "  -P device_num  Play audio via PortAudio device index number\n"
       "                 use string '-' to specify the default PortAudio "
       "device\n"
@@ -495,9 +493,6 @@ int main(int argc, char **argv) {
   }
   fmt::println(stderr, "VOLK Version = {}.{}.{}", VOLK_VERSION_MAJOR,
                VOLK_VERSION_MINOR, VOLK_VERSION_MAINT);
-#if defined(LIBSNDFILE_MP3_ENABLED)
-  fmt::println(stderr, "libsndfile MP3 support enabled");
-#endif // LIBSNDFILE_MP3_ENABLED
 
   const struct option longopts[] = {
       {"modtype", required_argument, nullptr, 'm'},
@@ -524,18 +519,12 @@ int main(int argc, char **argv) {
       {"squelch", required_argument, nullptr, 'l'},
       {"multipathfilter", required_argument, nullptr, 'E'},
       {"ifrateppm", required_argument, nullptr, 'r'},
-#if defined(LIBSNDFILE_MP3_ENABLED)
       {"mp3fmaudio", required_argument, nullptr, 'C'},
-#endif // LIBSNDFILE_MP3_ENABLED
       {nullptr, no_argument, nullptr, 0}};
 
   int c, longindex;
 
-#if defined(LIBSNDFILE_MP3_ENABLED)
   const char *optstring = "m:t:c:d:MR:F:W:G:f:l:P:L:T:qvXUE:r:C:";
-#else  // !LIBSNDFILE_MP3_ENABLED
-  const char *optstring = "m:t:c:d:MR:F:W:G:f:l:P:L:T:qvXUE:r:";
-#endif // LIBSNDFILE_MP3_ENABLED
 
   while ((c = getopt_long(argc, argv, optstring, longopts, &longindex)) >= 0) {
     switch (c) {
@@ -643,12 +632,10 @@ int main(int argc, char **argv) {
         badarg("-r");
       }
       break;
-#if defined(LIBSNDFILE_MP3_ENABLED)
     case 'C':
       outmode = OutputMode::MP3_FMAUDIO;
       filename = optarg;
       break;
-#endif // LIBSNDFILE_MP3_ENABLED
     default:
       usage();
       fmt::println(stderr, "ERROR: Invalid command line options");
@@ -836,14 +823,12 @@ int main(int argc, char **argv) {
       }
     }
     break;
-#if defined(LIBSNDFILE_MP3_ENABLED)
   case OutputMode::MP3_FMAUDIO:
     audio_output = std::make_unique<SndfileOutput>(
         filename, pcmrate, stereo, SF_FORMAT_MPEG | SF_FORMAT_MPEG_LAYER_III);
     fmt::println(stderr, "writing MP3 FM-broadcast audio samples to '{}'",
                  filename);
     break;
-#endif // LIBSNDFILE_MP3_ENABLED
   }
 
   if (!(*audio_output)) {

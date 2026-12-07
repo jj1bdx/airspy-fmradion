@@ -1,6 +1,6 @@
 # Installing the latest libsndfile
 
-You need to install the latest libsndfile for using the MP3 output file capability of airspy-fmradion.
+airspy-fmradion requires libsndfile 1.1 or later, which supports the MP3 output file capability (`-C`). CMake stops at configure time with an older version.
 
 ## MP3 capability
 

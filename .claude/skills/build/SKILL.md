@@ -1,6 +1,6 @@
 ---
 name: build
-description: Build airspy-fmradion with CMake — full clean build, incremental rebuild, optimization flags, optional MP3 feature, submodule dependencies, and the submodule check. Use when compiling the project, editing CMakeLists.txt, or investigating build errors.
+description: Build airspy-fmradion with CMake — full clean build, incremental rebuild, optimization flags, MP3 feature requirement, submodule dependencies, and the submodule check. Use when compiling the project, editing CMakeLists.txt, or investigating build errors.
 ---
 
 # Building airspy-fmradion
@@ -45,11 +45,12 @@ VOLK (`libvolk`) is used for vectorized float operations (e.g.,
 `volk_64f_convert_32f`). Run `volk_profile` once after installation to
 generate device-optimized kernel selection.
 
-## Build-time optional feature
+## MP3 output and libsndfile
 
-MP3 output (`-C` flag / `OutputMode::MP3_FMAUDIO`) is conditionally compiled
-only when libsndfile ≥ 1.1 is detected. The macro `LIBSNDFILE_MP3_ENABLED`
-guards all related code.
+MP3 output (`-C` flag / `OutputMode::MP3_FMAUDIO`) is always compiled.
+`CMakeLists.txt` requires libsndfile ≥ 1.1
+(`pkg_check_modules(... sndfile>=1.1)`) and stops at configure time with an
+older version. CMake 3.21 or later is required.
 
 ## Dependencies in git submodules
 

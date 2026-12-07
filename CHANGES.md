@@ -23,7 +23,7 @@ The following submodules are required:
 ## Known limitations
 
 * The author observed output sound cracking on PortAudio on macOS, when computing-intensive jobs/actions are performed on the other jobs (such as Web browsers) of the same computer. This hasn't been observed on file recording, which uses a different output driver.
-* libsndfile 1.1 or later must be installed to support MP3 file output.
+* libsndfile 1.1 or later is required. MP3 file output (`-C`) also requires libsndfile built with LAME and mpg123.
 * For Raspberry Pi 3 and 4, Airspy R2 10Msps and Airspy Mini 6Msps sampling rates are *not supported* due to the hardware limitation. Use in 2.5Msps for R2, 3Msps for Mini.
 * Since 20231227-0, the buffer length option `-b` is no longer handled and will generate an error. The audio sample data sent to AudioOutput base classes are no longer pre-buffered.
 * The author observed anomalies of being unable to run PortAudio with the `snd_aloop` loopback device while testing on Raspberry Pi OS 32bit Debian *Bullseye*. Portaudio anomaly support is out of our development scope.
@@ -35,6 +35,8 @@ Intel Mac hardware is no longer supported by airspy-fmradion, effective 20260914
 
 ## Changes (including requirement changes)
 
+* dev 20261207: libsndfile 1.1 or later is now required. CMake stops at configure time when pkg-config finds an older version. The conditional compilation flag `LIBSNDFILE_MP3_ENABLED` is removed, and the MP3 output option `-C` is always compiled. The library is now searched for in the directory pkg-config reports, so the linked libsndfile is the one whose version was checked. Tested: configure fails with libsndfile 1.0.31 and succeeds with 1.2.2.
+* dev 20261207: CMake 3.21 or later is now required (previously 3.18). The obsolete `cmake_policy(SET CMP0003 NEW)` workaround and the CMake version check for `EXPORT_COMPILE_COMMANDS` are removed.
 * 20261130-0: fix for Airspy HF+: Airspy HF+ firmware 6.0.0 no longer supports the sampling rate of 384kHz, though it still supports 768kHz. The default rate choices have been expanded from 384kHz only to 384kHz and 768kHz to accommodate the change. Explicitly setting the rate with `srate` also works again on firmware 6.0.0.
 * dev 20261122: {fmt} and cmake-git-version-tracking are now git submodules at the repository root, in `fmt/` and `cmake-git-version-tracking/`, instead of being downloaded by CMake FetchContent at configure time. The pinned commits are unchanged ({fmt} 12.2.1, cmake-git-version-tracking `6c0cb87`). In an existing clone, run `git submodule update --init --recursive` after pulling this change, and remove the old build directory, which contains the FetchContent copies under `_deps`. CMake now stops with an error when a submodule is missing, and warns when a submodule is not at its pinned commit or has local changes. The new target `check_submodules` (`cmake --build build --target check_submodules`) fails in those cases. It is not part of `all`. The FM decode of `test-files/piano_iqtest.wav` is byte-identical to the decode with the FetchContent build.
 * dev 20261122: Updated {fmt} from 12.2.0 to 12.2.1, a bug-fix release. None of its three fixes applies to the code here: a buffer size overflow on 32-bit targets, an out-of-bounds read when parsing `std::error_code` format specifiers, and formatting `nullptr` with `FMT_COMPILE` or `fmt::to_string()`. The FM decode of `test-files/piano_iqtest.wav` is byte-identical to the decode with 12.2.0.

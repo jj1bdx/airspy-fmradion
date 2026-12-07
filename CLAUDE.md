@@ -6,7 +6,7 @@ code in this repository.
 Detailed guidance lives in project skills under `.claude/skills/`, loaded on
 demand:
 
-- `build` — CMake build commands, optimization flags, optional MP3 feature,
+- `build` — CMake build commands, optimization flags, MP3 feature requirement,
   submodule dependencies and the `check_submodules` target
 - `format` — clang-format / cmake-format usage and style files
 - `architecture` — signal flow, key type aliases, Source abstraction,

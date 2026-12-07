@@ -51,13 +51,14 @@ airspy-fmradion -m am -t airspyhf -q \
 
 * Linux / macOS
 * C++20 (gcc, clang/llvm)
+* [CMake](https://cmake.org/) 3.21 or later
 
 Required libraries:
 
 * [Airspy library](https://github.com/airspy/airspyone_host)
 * [Airspy HF library](https://github.com/airspy/airspyhf)
 * [RTL-SDR library](http://sdr.osmocom.org/trac/wiki/rtl-sdr)
-* [libsndfile](https://github.com/erikd/libsndfile)
+* [libsndfile](https://github.com/erikd/libsndfile) 1.1 or later
 * [VOLK](https://www.libvolk.org/)
 * [PortAudio](http://www.portaudio.com)
 
@@ -110,9 +111,10 @@ brew install volk
 * Install libvolk as described in [libvolk.md](libvolk.md).
 * Run `volk_profile` and save the configuration data for speed optimization.
 
-### Install the supported libsndfile for MP3 capability
+### Install libsndfile 1.1 or later
 
-* You may need to install libsndfile as described in [libsndfile.md](libsndfile.md).
+* libsndfile 1.1 or later is required; CMake stops at configure time with an older version.
+* If your distribution ships an older version, install libsndfile as described in [libsndfile.md](libsndfile.md).
 
 ## Installation
 
@@ -145,7 +147,7 @@ CMake also prints a warning at configure time when a submodule is not at its pin
 * `-F filename` Write audio data as raw `FLOAT_LE` samples. Use filename `-` to write to stdout
 * `-W filename` Write audio data as RF64/WAV `S16_LE` samples. Use filename `-` to write to stdout (_pipe is not supported_)
 * `-G filename` Write audio data as RF64/WAV `FLOAT_LE` samples. Use filename `-` to write to stdout (_pipe is not supported_)
-* `-C filename`  Write audio data to MP3 file of VBR -V 1. Use filename '-' to write to stdout. (_This function is available when linked with supported libsndfile only._)
+* `-C filename`  Write audio data to MP3 file of VBR -V 1. Use filename '-' to write to stdout. (_libsndfile must be built with LAME and mpg123 support; otherwise opening the output file fails_)
 * `-P device_num` Play audio via PortAudio device index number. Use string `-` to specify the default PortAudio device
 * `-L ms` Set PortAudio output suggested latency in milliseconds. Valid range: 1 to 100 (default: floored at 40 milliseconds) (`-L` is ignored unless PortAudio output (`-P`) is used). See [Output latency and the `-L` option](#output-latency-and-the--l-option) for the measured delays
 * `--portaudio-prefill ms` (_experimental_) Write ms of silence into the PortAudio output once, before the first audio block (a fixed cushion against stalls; adds ms of latency). Valid range: 0 to 100 (default: 0 = off). Clamped to the granted capacity minus one audio block (use with `-L 8` to `-L 10`; ignored unless `-P` is used)

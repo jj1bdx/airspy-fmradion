@@ -1,12 +1,7 @@
 # CMake definitions for airspy-fmradion
 
-cmake_minimum_required(VERSION 3.18)
+cmake_minimum_required(VERSION 3.21)
 project(airspy-fmradion)
-
-# Workaround for the compilation warning
-if(COMMAND cmake_policy)
-  cmake_policy(SET CMP0003 NEW)
-endif(COMMAND cmake_policy)
 
 # Enable compile_commands.json as default
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -42,20 +37,14 @@ endif()
 add_subdirectory(cmake-git-version-tracking)
 
 # cmake-format: off
-# Use {fmt} 12.2.1 (git submodule)
+# Use {fmt} (git submodule)
 # By default, fmt builds the static library only
 # cmake-format: on
 add_subdirectory(fmt)
 
-# EXPORT_COMPILE_COMMANDS is supported for CMake version 3.20 or later
-# only
-if(CMAKE_VERSION VERSION_LESS 3.20.0)
-  message(STATUS "No EXPORT_COMPILE_COMMANDS available")
-  message(STATUS "Use compdb for proper compile_commands.json handling")
-else()
-  set_target_properties(cmake_git_version_tracking
-                        PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
-endif()
+# EXPORT_COMPILE_COMMANDS
+set_target_properties(cmake_git_version_tracking
+                      PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
 
 # Use pkg-config
 include(FindPkgConfig)
@@ -64,7 +53,7 @@ include(FindPkgConfig)
 find_package(Threads REQUIRED)
 
 # Find Volk library.
-pkg_check_modules(PKG_VOLK volk REQUIRED)
+pkg_check_modules(PKG_VOLK REQUIRED volk)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   find_library(
     VOLK_LIBRARY libvolk.dylib HINTS /usr/local/lib /opt/homebrew/lib
@@ -75,7 +64,7 @@ endif()
 message(STATUS "volk ${PKG_VOLK_VERSION}: ${VOLK_LIBRARY}")
 
 # Find Airspy library.
-pkg_check_modules(PKG_AIRSPY libairspy REQUIRED)
+pkg_check_modules(PKG_AIRSPY REQUIRED libairspy)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   find_path(
     AIRSPY_INCLUDE_DIR airspy.h
@@ -99,7 +88,7 @@ message(
 )
 
 # Find Airspy HF library.
-pkg_check_modules(PKG_AIRSPYHF libairspyhf REQUIRED)
+pkg_check_modules(PKG_AIRSPYHF REQUIRED libairspyhf)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   find_path(
     AIRSPYHF_INCLUDE_DIR airspyhf.h
@@ -124,7 +113,7 @@ message(
 )
 
 # Find RTL-SDR library.
-pkg_check_modules(PKG_RTLSDR librtlsdr REQUIRED)
+pkg_check_modules(PKG_RTLSDR REQUIRED librtlsdr)
 find_path(RTLSDR_INCLUDE_DIR rtl-sdr.h HINTS ${PKG_RTLSDR_INCLUDE_DIRS})
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   find_library(RTLSDR_LIBRARY librtlsdr.dylib
@@ -140,7 +129,7 @@ message(
 
 # Find libusb See
 # https://github.com/texane/stlink/blob/master/cmake/modules/FindLibUSB.cmake
-pkg_check_modules(PKG_LIBUSB libusb-1.0 REQUIRED)
+pkg_check_modules(PKG_LIBUSB REQUIRED libusb-1.0)
 find_path(
   LIBUSB_INCLUDE_DIR libusb.h
   HINTS /usr /usr/local /opt /opt/homebrew ${PKG_LIBUSB_INCLUDE_DIRS}
@@ -154,23 +143,18 @@ message(
     "libusb ${PKG_LIBUSB_VERSION}: ${LIBUSB_INCLUDE_DIR}, ${LIBUSB_LIBRARY}"
 )
 
-# Find sndfile library
-pkg_check_modules(PKG_SNDFILE sndfile REQUIRED)
+# Find sndfile library, minimum version: 1.1 for MP3 support
+pkg_check_modules(PKG_SNDFILE REQUIRED sndfile>=1.1)
 find_path(SNDFILE_INCLUDE_DIR sndfile.h
           HINTS ${PKG_SNDFILE_INCLUDE_DIRS})
-find_library(SNDFILE_LIBRARY sndfile)
+find_library(SNDFILE_LIBRARY sndfile HINTS ${PKG_SNDFILE_LIBRARY_DIRS})
 message(
   STATUS
     "sndfile ${PKG_SNDFILE_VERSION}: ${SNDFILE_LIBRARY}, ${SNDFILE_INCLUDE_DIR}"
 )
-# Determine MP3 support on sndfile
-if(PKG_SNDFILE_VERSION VERSION_GREATER_EQUAL "1.1")
-  set(SNDFILE_INCLUDE_OPTION "-DLIBSNDFILE_MP3_ENABLED")
-  message(STATUS "sndfile MP3 support enabled")
-endif()
 
 # for PortAudio
-pkg_check_modules(PORTAUDIO2 portaudio-2.0 REQUIRED)
+pkg_check_modules(PORTAUDIO2 REQUIRED portaudio-2.0)
 if(PORTAUDIO2_FOUND)
   set(PORTAUDIO_INCLUDE_DIRS ${PORTAUDIO2_INCLUDE_DIRS})
   set(PORTAUDIO_LIBRARY_DIRS ${PORTAUDIO2_LIBRARY_DIRS})
@@ -245,7 +229,7 @@ set(OPTIMIZATION_FLAGS "-O3 -ftree-vectorize ")
 # Common compiler flags and options.
 #
 set(CMAKE_CXX_FLAGS
-    "-Wall -std=c++20 ${OPTIMIZATION_FLAGS} ${AIRSPY_INCLUDE_OPTION} ${AIRSPYHF_INCLUDE_OPTION} ${SNDFILE_INCLUDE_OPTION} ${EXTRA_FLAGS}"
+    "-Wall -std=c++20 ${OPTIMIZATION_FLAGS} ${AIRSPY_INCLUDE_OPTION} ${AIRSPYHF_INCLUDE_OPTION} ${EXTRA_FLAGS}"
 )
 
 # For building airspy-fmradion sources
