@@ -23,7 +23,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "Source.h"
@@ -35,7 +38,11 @@
 ///
 /// configure() connects, performs the handshake, validates the request
 /// against the server's limits, and sends every setting except
-/// STREAMING_ENABLED. start() enables streaming.
+/// STREAMING_ENABLED. start() enables streaming and starts a receive
+/// thread, which converts the IQ messages and pushes blocks of a fixed
+/// length to the DataBuffer. The thread ends when the server closes the
+/// connection or stalls, on a protocol error, when the stop flag is set, or
+/// on stop(); it then marks the end of the buffer.
 class SpyServerSource : public Source {
 public:
   /// Performs no network access; there is one device, index 0.
@@ -49,8 +56,9 @@ public:
   /// Return the IQ sample rate in Hz: MaximumSampleRate >> decimation.
   virtual std::uint32_t get_sample_rate() const override;
 
-  /// Return the IQ center frequency in Hz. Until streaming starts, this is
-  /// the frequency sent in IQ_FREQUENCY.
+  /// Return the IQ center frequency in Hz: the frequency sent in
+  /// IQ_FREQUENCY, or the IQ center that the server last reported in a
+  /// CLIENT_SYNC during streaming.
   virtual std::uint32_t get_frequency() const override;
 
   /// Return true: the server's DDC centers the IQ stream on the requested
@@ -63,9 +71,13 @@ public:
   virtual bool start(DataBuffer<IQSample> *buf,
                      std::atomic_bool *stop_flag) override;
 
-  /// Idempotent.
+  /// Stop streaming, join the receive thread and close the connection.
+  /// After a failure in the thread, error() returns its message once stop()
+  /// has returned, and operator bool is false. Idempotent.
   virtual bool stop() override;
 
+  /// A failure in the receive thread becomes visible here only after
+  /// stop(), which joins the thread and moves the message into m_error.
   virtual operator bool() const override { return m_error.empty(); }
 
   /// One generic entry: there is no server enumeration.
@@ -102,6 +114,21 @@ private:
   bool check_frequency(std::uint32_t frequency);
   bool send_setting(spyserver::Setting setting, std::uint32_t value,
                     std::chrono::milliseconds timeout);
+  // Receive thread.
+  void run();
+  void receive_loop(spyserver::ClientSync &prev);
+  /// Handle one IQ message body: sequence check, conversion, reblocking.
+  /// Returns false after a protocol error (already passed to fail()).
+  bool handle_iq(const spyserver::MessageHeader &h);
+  /// Handle a CLIENT_SYNC during streaming; prev is the previous one.
+  void handle_client_sync(const spyserver::ClientSync &sync,
+                          const spyserver::ClientSync &prev);
+  /// Print a warning when the DC spike of a zero-IF device falls near the
+  /// IQ center, that is, inside the audio passband.
+  void warn_dc_spike(const spyserver::ClientSync &sync) const;
+  /// Record a failure of the receive thread (thread-safe).
+  void fail(const std::string &message);
+
   /// Return the valid IQ rates as "rate (stage n), ..." for messages.
   std::string valid_rates() const;
   std::uint32_t stage_rate(std::uint32_t n) const {
@@ -126,6 +153,33 @@ private:
   std::size_t m_block_length = 0;
   int m_receive_buffer = 0; // granted SO_RCVBUF in bytes; 0 if unknown
   std::chrono::milliseconds m_timeout{5000};
+  bool m_format_auto = false; // the format came from the automatic rule
+
+  // Receive thread state. m_state_mutex guards m_sync (written by the
+  // thread during streaming) and m_thread_error from start() on.
+  mutable std::mutex m_state_mutex;
+  std::unique_ptr<std::thread> m_thread;
+  std::atomic_bool m_failed{false};
+  std::atomic_bool m_stopping{false};
+  std::string m_thread_error;
+  // Used only by the receive thread.
+  std::vector<std::uint8_t> m_body;
+  IQSampleVector m_pending;    // reblocking accumulator
+  unsigned m_freq_resends = 0; // IQ_FREQUENCY resends since the last match
+  bool m_resend_notice = false;
+  bool m_have_seq = false;
+  std::uint32_t m_expected_seq = 0;
+  bool m_type_notice = false;
+  bool m_nonfinite_notice = false;
+  bool m_in_gap_episode = false;
+  std::uint64_t m_rate_samples = 0;
+  std::chrono::steady_clock::time_point m_rate_start{};
+  bool m_rate_checked = false;
+  // Statistics, written by the thread and printed by stop().
+  std::atomic<std::uint64_t> m_iq_messages{0};
+  std::atomic<std::uint64_t> m_gap_events{0};
+  std::atomic<std::uint64_t> m_lost_messages{0};
+  std::atomic<std::uint64_t> m_nonfinite_samples{0};
 };
 
 #endif // INCLUDE_SPYSERVERSOURCE_H

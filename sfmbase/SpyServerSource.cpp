@@ -19,6 +19,7 @@
 #include "SpyServerSource.h"
 
 #include <algorithm>
+#include <cmath>
 #include <strings.h>
 
 #include <fmt/format.h>
@@ -581,6 +582,7 @@ bool SpyServerSource::choose_format(const Settings &s) {
   } else {
     m_format = static_cast<std::uint32_t>(StreamFormat::Float);
   }
+  m_format_auto = (forced == 0 && !s.format_given);
   return true;
 }
 
@@ -634,9 +636,13 @@ void SpyServerSource::print_specific_parms() const {
     fmt::println(stderr, "SpyServer: gain index {} (0 to {})", m_gain,
                  m_info.maximum_gain_index);
   } else {
+    spyserver::ClientSync sync;
+    {
+      std::lock_guard<std::mutex> lock(m_state_mutex);
+      sync = m_sync;
+    }
     fmt::println(stderr, "SpyServer: gain index {} (set by the server{})",
-                 m_sync.gain,
-                 m_sync.can_control ? "" : "; control not allowed");
+                 sync.gain, sync.can_control ? "" : "; control not allowed");
   }
   if (m_receive_buffer > 0) {
     fmt::println(stderr, "SpyServer: socket receive buffer {} bytes",
@@ -646,14 +652,408 @@ void SpyServerSource::print_specific_parms() const {
 
 bool SpyServerSource::start(DataBuffer<IQSample> *buf,
                             std::atomic_bool *stop_flag) {
+  // Check before assigning: a running thread reads m_buf and m_stop_flag.
+  if (m_thread) {
+    m_error = "SpyServer: source thread already started";
+    return false;
+  }
+  if (!m_tcp.is_open() || m_sample_rate == 0 || m_block_length == 0) {
+    m_error = "SpyServer: not configured";
+    return false;
+  }
   m_buf = buf;
   m_stop_flag = stop_flag;
-  m_error = "SpyServer: IQ streaming is not implemented yet";
-  return false;
+
+  m_pending.clear();
+  m_pending.reserve(m_block_length);
+  // --realtime: the receive thread is the producer; one block per period.
+  make_producer("SpyServer", static_cast<double>(m_block_length) /
+                                 static_cast<double>(m_sample_rate));
+
+  // Enable streaming only now: main() spends time between configure() and
+  // start() building the resamplers and the audio output.
+  if (!send_setting(Setting::StreamingEnabled, 1, m_timeout)) {
+    if (m_producer) {
+      m_producer->mark_ready();
+    }
+    return false;
+  }
+  m_thread = std::make_unique<std::thread>(&SpyServerSource::run, this);
+  return true;
+}
+
+void SpyServerSource::fail(const std::string &message) {
+  std::lock_guard<std::mutex> lock(m_state_mutex);
+  if (m_thread_error.empty()) {
+    m_thread_error = message;
+  }
+  m_failed.store(true);
+}
+
+void SpyServerSource::run() {
+  if (m_producer) {
+    m_producer->apply_self("source thread");
+    m_producer->mark_ready();
+    m_producer->tick();
+  }
+
+  spyserver::ClientSync prev;
+  {
+    std::lock_guard<std::mutex> lock(m_state_mutex);
+    prev = m_sync;
+  }
+  try {
+    receive_loop(prev);
+  } catch (const std::exception &e) {
+    fail(std::string("SpyServer: receive thread: ") + e.what());
+  }
+
+  // Wake a consumer blocked in DataBuffer::pull(), so that the main loop
+  // ends also when the server closes the connection.
+  if (m_buf) {
+    m_buf->push_end();
+  }
+}
+
+void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
+  auto last_tick = Clock::now();
+  std::uint8_t header[spyserver::message_header_size];
+
+  for (;;) {
+    TcpClient::Result r =
+        m_tcp.read_exact(header, sizeof(header), m_timeout, m_stop_flag);
+    spyserver::MessageHeader h;
+    if (r == TcpClient::Result::Ok) {
+      h = spyserver::parse_header(header);
+      if (!spyserver::body_size_ok(h)) {
+        fail(fmt::format("SpyServer: protocol error: message type {} with a "
+                         "body of {} bytes (limit {} bytes)",
+                         h.type(), h.body_size,
+                         spyserver::max_message_body_size));
+        break;
+      }
+      m_body.resize(h.body_size);
+      if (h.body_size > 0) {
+        r = m_tcp.read_exact(m_body.data(), m_body.size(), m_timeout,
+                             m_stop_flag);
+      }
+    }
+
+    if (r != TcpClient::Result::Ok) {
+      // While stopping, any result is a normal end: the server may close
+      // the connection at the same time.
+      if (m_stopping.load() ||
+          (m_stop_flag != nullptr && m_stop_flag->load())) {
+        break;
+      }
+      switch (r) {
+      case TcpClient::Result::Timeout: {
+        std::string hint;
+        if (m_iq_messages.load() == 0 && m_format_auto &&
+            m_format == static_cast<std::uint32_t>(StreamFormat::Float)) {
+          hint = "; if the server does not send float IQ data, try "
+                 "format=int24, format=int16 or format=uint8";
+        }
+        fail(fmt::format("SpyServer: no data from the server for {} ms{}",
+                         m_timeout.count(), hint));
+        break;
+      }
+      case TcpClient::Result::Closed:
+        fail("SpyServer: " + result_text(r, m_tcp));
+        break;
+      default:
+        fail("SpyServer: receive error: " + result_text(r, m_tcp));
+        break;
+      }
+      break;
+    }
+
+    const std::uint32_t type = h.type();
+    if (spyserver::iq_sample_size(type) != 0) {
+      if (!handle_iq(h)) {
+        break;
+      }
+    } else if (type == static_cast<std::uint32_t>(MessageType::ClientSync)) {
+      spyserver::ClientSync sync;
+      if (!spyserver::parse_client_sync(m_body.data(), m_body.size(), sync)) {
+        fail(fmt::format("SpyServer: protocol error: CLIENT_SYNC of {} bytes",
+                         m_body.size()));
+        break;
+      }
+      handle_client_sync(sync, prev);
+      prev = sync;
+      if (m_failed.load()) {
+        break;
+      }
+    }
+    // Other message types (PONG, READ_SETTING, FFT, AF) are ignored.
+
+    if (m_producer) {
+      const auto now = Clock::now();
+      if (now - last_tick >= std::chrono::milliseconds(100)) {
+        m_producer->tick();
+        last_tick = now;
+      }
+    }
+  }
+}
+
+bool SpyServerSource::handle_iq(const spyserver::MessageHeader &h) {
+  const std::uint32_t type = h.type();
+  if (!spyserver::iq_body_valid(type, m_body.size())) {
+    fail(fmt::format("SpyServer: protocol error: IQ message type {} with a "
+                     "body of {} bytes",
+                     type, m_body.size()));
+    return false;
+  }
+  const std::size_t sample_size = spyserver::iq_sample_size(type);
+  const std::size_t count = m_body.size() / sample_size;
+  m_iq_messages.fetch_add(1, std::memory_order_relaxed);
+
+  // Sequence numbers count IQ messages; a gap means lost messages. The
+  // difference is taken modulo 2^32. A value above max_sequence_gap is a
+  // reorder or a server restart, treated as a resynchronization and not
+  // counted, so that it does not add an absurd number of dropped samples.
+  constexpr std::uint32_t max_sequence_gap = 1000000;
+  std::uint32_t lost_now = 0;
+  if (m_have_seq) {
+    const std::uint32_t delta = h.sequence_number - m_expected_seq;
+    if (delta != 0 && delta <= max_sequence_gap) {
+      lost_now = delta;
+      m_lost_messages.fetch_add(delta, std::memory_order_relaxed);
+      m_gap_events.fetch_add(1, std::memory_order_relaxed);
+      // An estimate: messages are assumed to be of equal size.
+      m_dropped_samples.fetch_add(static_cast<std::uint64_t>(delta) * count,
+                                  std::memory_order_relaxed);
+      if (!m_in_gap_episode) {
+        fmt::println(stderr,
+                     "SpyServer: IQ messages lost (sequence gap of {}); "
+                     "total lost messages = {}",
+                     delta, m_lost_messages.load(std::memory_order_relaxed));
+      }
+      m_in_gap_episode = true;
+    } else {
+      m_in_gap_episode = false;
+    }
+  }
+  m_have_seq = true;
+  m_expected_seq = h.sequence_number + 1;
+
+  if (!m_type_notice && type != spyserver::iq_message_type(m_format)) {
+    m_type_notice = true;
+    fmt::println(stderr,
+                 "SpyServer: the server sends {} IQ data instead of the "
+                 "requested {} format; decoding as sent",
+                 spyserver::stream_format_name(
+                     type - static_cast<std::uint32_t>(MessageType::IqUint8) +
+                     static_cast<std::uint32_t>(StreamFormat::Uint8)),
+                 spyserver::stream_format_name(m_format));
+  }
+
+  // Rate check: over the first 2 seconds after the first IQ message,
+  // compare the received rate with the expected one. SET_SETTING has no
+  // reply, so this detects a decimation the server did not apply. Lost
+  // messages count as received, so that a lossy link does not look slow.
+  // A stall shorter than the idle timeout can still give a low reading.
+  if (!m_rate_checked) {
+    const auto now = Clock::now();
+    if (m_iq_messages.load(std::memory_order_relaxed) == 1) {
+      m_rate_start = now;
+      m_rate_samples = 0;
+    } else {
+      m_rate_samples += (static_cast<std::uint64_t>(lost_now) + 1) * count;
+      const double elapsed =
+          std::chrono::duration<double>(now - m_rate_start).count();
+      if (elapsed >= 2.0) {
+        m_rate_checked = true;
+        const double measured = static_cast<double>(m_rate_samples) / elapsed;
+        const double expected = static_cast<double>(m_sample_rate);
+        if (std::fabs(measured - expected) > 0.05 * expected) {
+          fmt::println(stderr,
+                       "WARNING: SpyServer: the server delivers about {:.0f} "
+                       "Hz, expected {} Hz",
+                       measured, m_sample_rate);
+        }
+      }
+    }
+  }
+
+  // Convert into fixed-length blocks; main() expects blocks of a constant
+  // length. A long message produces several blocks.
+  const bool is_float =
+      type == static_cast<std::uint32_t>(MessageType::IqFloat);
+  const std::uint8_t *body = m_body.data();
+  std::size_t done = 0;
+  while (done < count) {
+    const std::size_t space = m_block_length - m_pending.size();
+    const std::size_t n = std::min(space, count - done);
+    const std::size_t old_size = m_pending.size();
+    m_pending.resize(old_size + n);
+    IQSample *out = m_pending.data() + old_size;
+    spyserver::convert_iq(type, body + done * sample_size, n * sample_size,
+                          out);
+    if (is_float) {
+      // A misbehaving server must not feed NaN or Inf to the filters. This
+      // check needs a build without -ffinite-math-only (see CLAUDE.md on
+      // -ffast-math).
+      std::size_t bad = 0;
+      for (std::size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(out[i].real()) || !std::isfinite(out[i].imag())) {
+          out[i] = IQSample(0, 0);
+          ++bad;
+        }
+      }
+      if (bad > 0) {
+        m_nonfinite_samples.fetch_add(bad, std::memory_order_relaxed);
+        if (!m_nonfinite_notice) {
+          m_nonfinite_notice = true;
+          fmt::println(stderr, "WARNING: SpyServer: the server sent NaN or "
+                               "infinite IQ samples; replaced with zero");
+        }
+      }
+    }
+    done += n;
+    if (m_pending.size() == m_block_length) {
+      if (m_buf) {
+        m_buf->push(std::move(m_pending));
+      }
+      m_pending = IQSampleVector();
+      m_pending.reserve(m_block_length);
+    }
+  }
+  return true;
+}
+
+void SpyServerSource::handle_client_sync(const spyserver::ClientSync &sync,
+                                         const spyserver::ClientSync &prev) {
+  {
+    std::lock_guard<std::mutex> lock(m_state_mutex);
+    m_sync = sync;
+  }
+  const bool center_changed =
+      sync.device_center_frequency != prev.device_center_frequency ||
+      sync.iq_center_frequency != prev.iq_center_frequency;
+  const bool window_changed =
+      sync.minimum_iq_center_frequency != prev.minimum_iq_center_frequency ||
+      sync.maximum_iq_center_frequency != prev.maximum_iq_center_frequency;
+  if (center_changed || sync.can_control != prev.can_control) {
+    fmt::println(stderr,
+                 "SpyServer: device center {} Hz, IQ center {} Hz, control "
+                 "{}",
+                 sync.device_center_frequency, sync.iq_center_frequency,
+                 sync.can_control ? "allowed" : "not allowed");
+  }
+  if (sync.iq_center_frequency != 0) {
+    m_iq_frequency.store(sync.iq_center_frequency);
+  }
+
+  const std::uint32_t requested = m_confFreq;
+  if (sync.iq_center_frequency == requested) {
+    m_freq_resends = 0;
+  } else {
+    const bool in_window = sync.maximum_iq_center_frequency == 0 ||
+                           (requested >= sync.minimum_iq_center_frequency &&
+                            requested <= sync.maximum_iq_center_frequency);
+    // At most this many requests in a row that the server does not
+    // follow, so that two controlling clients do not retune forever.
+    constexpr unsigned max_freq_resends = 3;
+    if (in_window && sync.can_control && m_freq_resends < max_freq_resends) {
+      // Ask again, once per change, so that a server answering with the
+      // same other value does not cause a loop.
+      if (sync.iq_center_frequency != prev.iq_center_frequency) {
+        ++m_freq_resends;
+        const auto command =
+            spyserver::encode_setting(Setting::IqFrequency, requested);
+        // A short timeout: stop() waits for this write to finish.
+        const TcpClient::Result r = m_tcp.write_all(
+            command.data(), command.size(),
+            std::min(m_timeout, std::chrono::milliseconds(1000)));
+        if (r != TcpClient::Result::Ok && !m_stopping.load()) {
+          fail("SpyServer: cannot send setting IQ_FREQUENCY: " +
+               result_text(r, m_tcp));
+          return;
+        }
+      }
+    } else if (in_window && sync.can_control) {
+      if (!m_resend_notice) {
+        m_resend_notice = true;
+        fmt::println(stderr,
+                     "WARNING: SpyServer: another client keeps changing the "
+                     "frequency; no longer requesting freq={} Hz; receiving "
+                     "at {} Hz",
+                     requested, sync.iq_center_frequency);
+      }
+    } else if (in_window) {
+      if (center_changed || sync.can_control != prev.can_control) {
+        fmt::println(stderr,
+                     "WARNING: SpyServer: the server does not allow control; "
+                     "receiving at {} Hz instead of freq={} Hz",
+                     sync.iq_center_frequency, requested);
+      }
+    } else if (center_changed || window_changed) {
+      // Another client moved the device; keep streaming (stopping would
+      // let any other client end this session), but warn.
+      fmt::println(stderr,
+                   "WARNING: SpyServer: freq={} Hz is outside the server's "
+                   "IQ center range {} to {} Hz; receiving at {} Hz",
+                   requested, sync.minimum_iq_center_frequency,
+                   sync.maximum_iq_center_frequency, sync.iq_center_frequency);
+    }
+  }
+  if (center_changed) {
+    warn_dc_spike(sync);
+  }
+}
+
+void SpyServerSource::warn_dc_spike(const spyserver::ClientSync &sync) const {
+  // Airspy R2 and Mini sample a real IF and have no DC spike of note.
+  if (m_info.device_type == static_cast<std::uint32_t>(DeviceType::AirspyOne) ||
+      sync.device_center_frequency == 0 || sync.iq_center_frequency == 0) {
+    return;
+  }
+  const std::int64_t offset =
+      static_cast<std::int64_t>(sync.device_center_frequency) -
+      static_cast<std::int64_t>(sync.iq_center_frequency);
+  if (offset > -5000 && offset < 5000) {
+    fmt::println(stderr,
+                 "WARNING: SpyServer: the device center is {} Hz from the IQ "
+                 "center; its DC spike falls inside the audio passband",
+                 offset < 0 ? -offset : offset);
+  }
 }
 
 bool SpyServerSource::stop() {
-  m_tcp.shutdown();
+  if (!m_thread) {
+    m_tcp.shutdown();
+    m_tcp.close();
+    return true;
+  }
+  m_stopping.store(true);
+  if (m_producer) {
+    m_producer->check(); // last check while the thread still runs
+  }
+  // Best effort, and before shutdown(): after it, nothing more is sent.
+  const auto command = spyserver::encode_setting(Setting::StreamingEnabled, 0);
+  (void)m_tcp.write_all(command.data(), command.size(),
+                        std::chrono::milliseconds(100));
+  m_tcp.shutdown(); // wakes the receive thread
+  m_thread->join();
+  m_thread.reset();
   m_tcp.close();
+
+  {
+    std::lock_guard<std::mutex> lock(m_state_mutex);
+    if (m_error.empty() && !m_thread_error.empty()) {
+      m_error = m_thread_error;
+    }
+  }
+  const std::uint64_t gaps = m_gap_events.load();
+  const std::uint64_t nonfinite = m_nonfinite_samples.load();
+  if (gaps > 0 || nonfinite > 0) {
+    fmt::println(stderr,
+                 "SpyServer: {} IQ messages, {} sequence gaps, {} messages "
+                 "lost, {} non-finite samples replaced",
+                 m_iq_messages.load(), gaps, m_lost_messages.load(), nonfinite);
+  }
   return true;
 }
