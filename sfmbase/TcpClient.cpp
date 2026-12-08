@@ -262,6 +262,13 @@ TcpClient::Result TcpClient::wait_fd(short events,
 TcpClient::Result TcpClient::read_exact(void *dst, std::size_t len,
                                         std::chrono::milliseconds idle_timeout,
                                         const std::atomic_bool *cancel) {
+  return read_exact(dst, len, idle_timeout, Deadline::max(), cancel);
+}
+
+TcpClient::Result TcpClient::read_exact(void *dst, std::size_t len,
+                                        std::chrono::milliseconds idle_timeout,
+                                        Deadline deadline,
+                                        const std::atomic_bool *cancel) {
   auto *out = static_cast<std::uint8_t *>(dst);
   while (len > 0) {
     // Checked on every pass, so that a stream of arriving data does not
@@ -311,7 +318,18 @@ TcpClient::Result TcpClient::read_exact(void *dst, std::size_t len,
       continue;
     }
     if (err == EAGAIN || err == EWOULDBLOCK) {
-      const Result w = wait_fd(POLLIN, idle_timeout, cancel);
+      // Data arriving slowly restarts the idle timeout on every wait; the
+      // deadline bounds the whole read.
+      std::chrono::milliseconds wait = idle_timeout;
+      if (deadline != Deadline::max()) {
+        const auto now = Clock::now();
+        if (now >= deadline) {
+          return Result::Timeout;
+        }
+        wait = std::min(
+            wait, std::chrono::ceil<std::chrono::milliseconds>(deadline - now));
+      }
+      const Result w = wait_fd(POLLIN, wait, cancel);
       if (w != Result::Ok) {
         return w;
       }

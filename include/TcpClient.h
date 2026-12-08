@@ -65,6 +65,17 @@ public:
                     std::chrono::milliseconds idle_timeout,
                     const std::atomic_bool *cancel);
 
+  using Deadline = std::chrono::steady_clock::time_point;
+
+  /// As read_exact() above, but the whole read must also finish by
+  /// deadline: each wait for data ends at idle_timeout or at the deadline,
+  /// whichever comes first, and the read returns Timeout once the deadline
+  /// has passed. Without it, a peer that sends one byte at a time keeps a
+  /// read alive indefinitely. Deadline::max() means no deadline.
+  Result read_exact(void *dst, std::size_t len,
+                    std::chrono::milliseconds idle_timeout, Deadline deadline,
+                    const std::atomic_bool *cancel);
+
   /// Write all len bytes from src, looping over partial writes. Each wait
   /// for buffer space lasts at most timeout. Concurrent calls are
   /// serialized. Returns Ok, Timeout, Closed, Cancelled or Error.
