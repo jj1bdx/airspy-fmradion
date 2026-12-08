@@ -285,6 +285,7 @@ set(sfmbase_HEADERS
     include/RtlSdrSource.h
     include/Source.h
     include/SoftFM.h
+    include/SpyServerProtocol.h
     include/StatusPrinter.h
     include/TcpClient.h
     include/Utility.h)
