@@ -250,6 +250,26 @@ static bool sndfile_has_mp3_support() {
   return false;
 }
 
+// Return the demodulator input rate in Hz for a modulation type. The IF
+// resampler converts the source IQ stream to this rate, and is bypassed when
+// the source rate already equals it.
+static double demodulator_target_rate(ModType modtype) {
+  switch (modtype) {
+  case ModType::FM:
+    return FmDecoder::sample_rate_if;
+  case ModType::NBFM:
+    return NbfmDecoder::internal_rate_pcm;
+  case ModType::AM:
+  case ModType::DSB:
+  case ModType::USB:
+  case ModType::LSB:
+  case ModType::CW:
+  case ModType::WSPR:
+    return AmDecoder::internal_rate_pcm;
+  }
+  return 0.0; // unreachable
+}
+
 static bool get_device(std::vector<std::string> &devnames, DevType devtype,
                        std::unique_ptr<Source> &up_srcsdr, int devidx) {
   // Get device names.
@@ -872,6 +892,11 @@ int main(int argc, char **argv) {
     exit(1);
   }
 
+  // Tell the source the demodulator input rate; a source may use it to choose
+  // a default sample rate in configure().
+  const double target_rate = demodulator_target_rate(modtype);
+  up_srcsdr->set_target_rate(target_rate);
+
   // Configure device and start streaming.
   if (!up_srcsdr->configure(config_str)) {
     fmt::println(stderr, "ERROR: configuration: {}", up_srcsdr->error());
@@ -896,9 +921,6 @@ int main(int argc, char **argv) {
 
   bool enable_downsampling = true;
   double if_decimation_ratio = 1.0;
-  const double fm_target_rate = FmDecoder::sample_rate_if;
-  const double am_target_rate = AmDecoder::internal_rate_pcm;
-  const double nbfm_target_rate = NbfmDecoder::internal_rate_pcm;
 
   // Configure blocksize.
   switch (devtype) {
@@ -935,22 +957,7 @@ int main(int argc, char **argv) {
   }
 
   // Configure if_decimation_ratio.
-  switch (modtype) {
-  case ModType::FM:
-    if_decimation_ratio = ifrate / fm_target_rate;
-    break;
-  case ModType::NBFM:
-    if_decimation_ratio = ifrate / nbfm_target_rate;
-    break;
-  case ModType::AM:
-  case ModType::DSB:
-  case ModType::USB:
-  case ModType::LSB:
-  case ModType::CW:
-  case ModType::WSPR:
-    if_decimation_ratio = ifrate / am_target_rate;
-    break;
-  }
+  if_decimation_ratio = ifrate / target_rate;
 
   // Show decoding modulation type.
   fmt::println(stderr, "Decoding modulation type: {}", modtype_str);
