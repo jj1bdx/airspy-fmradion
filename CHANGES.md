@@ -36,6 +36,7 @@ Intel Mac hardware is no longer supported by airspy-fmradion, effective 20260914
 
 ## Changes (including requirement changes)
 
+* dev 20261209: The "experimental" labels are removed from the usage text (`-C`, `--realtime`, and the FileSource configuration options) and from README.md (`--portaudio-prefill`, `--portaudio-prefill-adapt`, and `--realtime`). The behavior of these options is unchanged.
 * dev 20261208: New source `-t spyserver` receives an I/Q stream from an Airspy SpyServer over TCP and decodes it with the existing demodulators. See the "SpyServer configuration options" section of README.md for the keys (`host`, `port`, `freq`, `srate`, `decimation`, `format`, `gain`, `blklen`, `timeout`) and the bandwidth table.
   * The I/Q rate is chosen from the rates the server offers (its maximum rate divided by a power of two): by default, the lowest at or above the demodulator rate (384 kHz for FM, 48 kHz for the other modes). The I/Q resampler converts it to the demodulator rate. An explicit `srate=` or `decimation=` is used as given if the server offers it.
   * The I/Q format is the one given with `format=`; without it, `int16`, or `uint8` for an RTL-SDR server. A format forced by the server overrides both, with a warning if `format=` asked for another one. If no data arrives after an explicit `format=float` or `format=int24`, the error suggests `format=int16` or `format=uint8`.
