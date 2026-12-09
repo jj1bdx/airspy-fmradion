@@ -750,7 +750,7 @@ Build with `-fsanitize=address,undefined` and `-fsanitize=thread` in a scratch b
 
 ### 8.3 Real-server tests
 
-1. Airspy HF+ server: FM broadcast at the default stage (384 kHz, float); compare audio with a direct `-t airspyhf` run at the same frequency (level, stereo lock, ppm display).
+1. Airspy HF+ server: FM broadcast at the default stage (384 kHz, float); compare audio with a direct `-t airspyhf` run at the same frequency (level, stereo lock, ppm display). **Done 2026-12-09 (server D at 384000 Hz float against a local HF+, FM 82.5 MHz, section 11):** audio within 0.2 dB, stereo locked in both, ppm -0.61 against -0.34 (separate clocks).
 2. Airspy R2/Mini server: FM at the default stage; check CPU and network rate (about 40 Mbit/s at 625 kHz with float, 20 Mbit/s with `format=int16`).
 3. RTL-SDR server: FM and AM; check the real `MaximumSampleRate` and `DecimationStageCount`; check that `auto` selects uint8.
 4. Server with `allow_control` off: confirm `CanControl=0` handling; two simultaneous clients with different frequencies in the window. **Done 2026-12-09 for one client (server D, section 11)**; two clients still to test.
@@ -1089,3 +1089,34 @@ IQ_DIGITAL_GAIN (item 16), with the `probe` harness (raw settings, at the user's
 | int16 (dBFS) | -17.3 | -17.3 | -16.3 | -15.3 | -13.4 | -11.3 | -9.2 | -7.2 | -5.3 | -1.3 | -0.2 |
 
 About 1.0 dB per unit; at 20 the I and Q samples clip at full scale (peak magnitude 1.414). With value 10 against not sent: float -16.9 to -7.3 dBFS, int24 -17.3 to -7.3, uint8 -17.1 to -7.5.
+
+### 2026-12-09: server D against a local HF+ (FM 82.5 MHz)
+
+The user asked for this test (remaining-test item 4, section 8.3 item 1). Server D as above, with the device rate set by the user to 384000 Hz (7 stages, decimation 0 to 6); the client printed no "control not allowed" line, so control was allowed. A second Airspy HF+ (firmware R6.0.1) was attached to the client machine; whether it shares an antenna with server D was not checked. Binary: `build/` at `38c4c9d`.
+
+The two runs ran at the same time for 30 s with `-v -W` under `timeout -s TERM 30`:
+
+- Direct: `-t airspyhf -c freq=82500000,srate=384000` (HF+ AGC on, the default).
+- SpyServer: `-t spyserver -c freq=82500000,srate=384000,format=float`: decimation 0, float, block 2048 samples, gain index 10 (set by the server).
+
+Both had IF decimation 1 and audio decimation 8 (384000 Hz to 48000 Hz). Medians after the first 2 s, and `sox stats` on the WAV files from 2 s to 27 s:
+
+| | Direct HF+ | SpyServer |
+|---|---|---|
+| IF level | -13.9 dB | -17.2 dB |
+| AF level | -19.1 dB | -19.5 dB |
+| Pilot level | 0.105 | 0.106 |
+| ppm | -0.335 (-0.342 to -0.323) | -0.609 (-0.621 to -0.592) |
+| Stereo | locked at start, never lost | locked at start, never lost |
+| Dropped blocks / samples | 0 / 0 | 0 / 0 |
+| Audio RMS, left / right | -23.28 / -25.25 dB | -23.28 / -25.19 dB |
+| Audio peak, left / right | -6.79 / -9.84 dB | -6.83 / -9.84 dB |
+| L-R RMS | -28.24 dB | -28.05 dB |
+
+Observations:
+
+- The audio of the two runs agrees within 0.2 dB in RMS, peak and stereo difference: the SpyServer path adds no measurable loss at 384000 Hz float.
+- The IF level differs by 3.3 dB because the devices, antennas and gain (local AGC against server gain index 10) differ, not because of the transport.
+- The ppm values differ because the two HF+ units have separate clocks; each was stable within 0.015 ppm. The SpyServer value settled in about 0.5 s (-0.162 at block 40, -0.281 at block 60).
+- The server sends the 2048-sample blocks (5.3 ms) in pairs about every 10.7 ms, so the summary counted 2794 push gaps over 1.5 times the block period. The queue maximum was 7 blocks and nothing was dropped.
+- The direct run's exit status was 19 in this parallel run, not the 124 that `timeout` returns; its log ended normally ("airspy-fmradion terminated"). Two direct reruns (foreground and background, 8 s) returned 124. Not reproduced; `main.cpp` returns only 0 or 1, so the 19 probably came from the shell's `wait` on the two background jobs.
