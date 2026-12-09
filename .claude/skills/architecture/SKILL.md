@@ -8,9 +8,10 @@ description: Architecture of airspy-fmradion — signal flow from SDR source to 
 ## Signal flow
 
 ```
-SDR hardware / file
+SDR hardware / file / SpyServer (TCP)
     ↓
-Source subclass (AirspySource / AirspyHFSource / RtlSdrSource / FileSource)
+Source subclass (AirspySource / AirspyHFSource / RtlSdrSource / FileSource /
+                 SpyServerSource)
     ↓  [separate thread, pushes IQSampleVector]
 DataBuffer<IQSample>  ← thread-safe queue with condition variable
     ↓  [main thread pulls]
@@ -42,13 +43,38 @@ Enums also live in `SoftFM.h`: `FilterType`, `DevType`, `ModType`,
 All SDR frontends implement the abstract `Source` interface
 (`include/Source.h`):
 
+- `set_target_rate(double)` — called by `main()` before `configure()` with
+  the rate the demodulator needs (384 kHz for FM, 48 kHz otherwise); a
+  source may use it to choose its rate. `main()` computes
+  `if_decimation_ratio = ifrate / target_rate`.
 - `configure(string)` — parse key=value config string and open device
 - `start(DataBuffer<IQSample>*, atomic_bool*)` — begin streaming in a
   background thread
 - `stop()` / `is_low_if()` / `get_sample_rate()` / `get_frequency()`
 
 Low-IF sources (Airspy R2/Mini output real low-IF, not zero-IF) skip the
-`FourthConverterIQ` step — controlled by `is_low_if()`.
+`FourthConverterIQ` step — controlled by `is_low_if()`. `SpyServerSource`
+also returns true: the server's per-client DDC already centers the I/Q
+stream on the requested frequency, so no Fs/4 shift is needed.
+
+## SpyServer source
+
+- `include/TcpClient.h`, `sfmbase/TcpClient.cpp` — POSIX TCP client:
+  non-blocking socket polled in 100 ms slices, `read_exact()` with an idle
+  timeout, an optional deadline and a cancel flag, `write_all()` serialized
+  by a mutex, sticky `shutdown()`. No SIGPIPE.
+- `include/SpyServerProtocol.h` — protocol constants and little-endian
+  codecs (namespace `spyserver`): HELLO, SET_SETTING, message header,
+  DEVICE_INFO, CLIENT_SYNC (36 bytes or more; protocol 2.0.1922 sends 40),
+  I/Q conversion for uint8, int16, int24 and float.
+- `SpyServerSource::configure()` connects, performs the handshake, checks
+  the request against the server's limits, chooses the decimation and the
+  format, and sends every setting except STREAMING_ENABLED.
+  `start()` enables streaming and starts a receive thread that reblocks
+  into fixed-length `IQSampleVector`s, counts sequence gaps, and follows
+  CLIENT_SYNC. On a server close, an idle timeout or a protocol error the
+  thread calls `push_end()`; `stop()` joins it and moves the message into
+  `error()`, which `main()` prints after `stop()` (exit status 1).
 
 ## FM decoder pipeline (sfmbase/FmDecode.cpp)
 

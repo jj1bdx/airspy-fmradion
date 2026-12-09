@@ -45,7 +45,7 @@ using SampleCoeff = std::vector<SampleVector::value_type>;
 using DoubleVector = std::vector<double>;
 
 enum class FilterType { Default, Medium, Narrow, Wide };
-enum class DevType { Airspy, AirspyHF, RTLSDR, FileSource };
+enum class DevType { Airspy, AirspyHF, RTLSDR, FileSource, SpyServer };
 enum class ModType { FM, NBFM, AM, DSB, USB, LSB, CW, WSPR };
 enum class OutputMode {
   RAW_INT16,

@@ -50,6 +50,17 @@ public:
   /// Return current configured center frequency in Hz.
   std::uint32_t get_configured_frequency() const { return m_confFreq; }
 
+  /// Set the IF sample rate in Hz to which main() resamples the IQ stream,
+  /// that is, the demodulator input rate (384000 for FM, 48000 for the other
+  /// modulation types). Call it once, before configure(). A source may use it
+  /// to choose a default sample rate; a source that does not need it ignores
+  /// it, and its behavior is unchanged.
+  void set_target_rate(double hz) { m_target_rate = hz; }
+
+  /// Return the target IF rate in Hz given to set_target_rate(), or 0.0 if
+  /// it was never set. 0.0 means that the caller expresses no preference.
+  double get_target_rate() const { return m_target_rate; }
+
   /// Print current parameters specific to device type
   virtual void print_specific_parms() const = 0;
 
@@ -113,6 +124,7 @@ protected:
   std::string m_devname;
   std::string m_error;
   uint32_t m_confFreq;
+  double m_target_rate = 0.0;
   DataBuffer<IQSample> *m_buf;
   std::atomic_bool *m_stop_flag;
   std::atomic<std::uint64_t> m_dropped_samples{0};

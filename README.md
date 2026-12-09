@@ -21,6 +21,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the details.
 ## What does airspy-fmradion provide?
 
 * Supported SDR frontends: Airspy R2/Mini, Airspy HF+, and RTL-SDR
+* Receiving I/Q streams from an Airspy SpyServer over TCP
 * Playing back from I/Q WAV files
 * Monaural/stereo decoding of FM broadcasting stations
 * Monaural decoding of AM stations
@@ -137,7 +138,7 @@ CMake also prints a warning at configure time when a submodule is not at its pin
 ## Basic command options
 
 * `-m devtype` is modulation type, one of `fm`, `nbfm`, `am`, `dsb`, `usb`, `lsb`, `cw`, `wspr` (default fm)
-* `-t devtype` is mandatory and must be `airspy` for Airspy R2 / Airspy Mini, `airspyhf` for Airspy HF+, `rtlsdr` for RTL-SDR, and `filesource` for the File Source driver.
+* `-t devtype` is mandatory and must be `airspy` for Airspy R2 / Airspy Mini, `airspyhf` for Airspy HF+, `rtlsdr` for RTL-SDR, `filesource` for the File Source driver, and `spyserver` for an Airspy SpyServer.
 * `-q` Quiet mode.
 * `-v` Show output/queue/SDR drop counters on the status line (a summary is printed at exit unless `-q` is used)
 * `-c config` Comma separated list of configuration options as key=value pairs or just key for switches. Depends on device type (see next paragraph).
@@ -251,6 +252,48 @@ USB DAC, against an analog FM radio receiving the same broadcast (macOS
 * `blklen=<int>` Set block length in samples.
 * `raw` Set if the file is raw binary.
 * `format=<string>` Set the file format for the raw binary file. Supported formats: `U8_LE`, `S8_LE`, `S16_LE`, `S24_LE`, `FLOAT`
+
+## SpyServer configuration options
+
+`-t spyserver` receives an I/Q stream from an [Airspy SpyServer](https://airspy.com/download/) over TCP. The server can run an Airspy R2/Mini, an Airspy HF+, or an RTL-SDR. airspy-fmradion requests the I/Q stream only (no FFT or audio stream from the server) and decodes it locally.
+
+* `host=<string>` Server host name, IPv4 address, or IPv6 address (default `127.0.0.1`)
+* `port=<int>` Server TCP port (default `5555`)
+* `freq=<int>` Frequency of the radio station in Hz (default 100M: `100000000`). It must be inside the I/Q center frequency range that the server reports.
+* `srate=<int>` I/Q sample rate in Hz. It must be one of the rates the server offers: its maximum rate divided by a power of two. `list` lists the valid rates and exits. Default: the lowest offered rate at or above the demodulator rate (384 kHz for FM, 48 kHz for the other modes). If the server offers no such rate, the highest allowed rate is used with a warning. A rate below the demodulator rate is accepted with a warning; FM stereo and RDS quality degrade below 384 kHz.
+* `decimation=<int>` Decimation stage, instead of `srate` (the rate is the maximum rate divided by 2 to the power of this value)
+* `format=<string>` I/Q sample format: `auto`, `float`, `int24`, `int16`, or `uint8` (default `auto`: the format the server forces, if any; otherwise `uint8` for RTL-SDR and `int16` for the others). A format given here is requested unless the server forces another one.
+* `gain=<int>` Gain index, from 0 to the maximum index of the device. Sent only if the server allows control; otherwise ignored with a warning. Not sent if not given.
+* `blklen=<int>` Block length in samples, from 1024 to 65536 (default: the largest power of two not above 1/100 of the I/Q rate, within that range; 5 to 10 milliseconds of data at FM rates)
+* `timeout=<int>` Timeout in milliseconds for the connection, the handshake, and receiving data (default `5000`)
+
+Notes:
+
+* **Bandwidth.** The I/Q stream needs a network link that carries the rate of the table below. With `format=auto`, an Airspy server streams `int16`. `format=float` doubles that rate and needs a wired network. On Wi-Fi or a slow link where `int16` loses data, use `format=uint8`. Lost data shows as sequence gaps (`SpyServer: IQ messages lost`) and as `SDR dropped samples` in the exit summary. The dynamic range of `uint8` is about 48 dB; it is adequate for NBFM, for AM, and for RTL-SDR servers.
+* **Control.** If the server does not allow control, airspy-fmradion cannot change the gain, and the frequency must be inside the range around the device center frequency set by the server or by another client. If the server allows control and another client moves the frequency during reception, airspy-fmradion requests its own frequency again, up to 3 times in a row, and then warns and continues.
+* **DC spike.** For an Airspy HF+ or an RTL-SDR server, a warning is printed when the device center frequency is within 5 kHz of the received frequency, because the device's DC spike is then inside the audio passband.
+* **Errors.** If the server closes the connection or sends no data for `timeout` milliseconds, airspy-fmradion prints the reason and exits with status 1. It does not reconnect.
+* **Security.** The SpyServer protocol has no authentication and no encryption. Use it only on a trusted network, or through a tunnel such as SSH.
+
+Bandwidth of the I/Q stream, without the message headers and the TCP/IP overhead (about 1 to 3 percent more):
+
+| Format | Bytes per I/Q sample | 400 kHz (RTL-SDR, 3.2 MHz / 8) | 625 kHz (Airspy R2, 10 MHz / 16) | 737.5 kHz (Airspy HF+, 1.475 MHz / 2) |
+| --- | --- | --- | --- | --- |
+| `uint8` | 2 | 6.4 Mbit/s | 10.0 Mbit/s | 11.8 Mbit/s |
+| `int16` | 4 | 12.8 Mbit/s | 20.0 Mbit/s | 23.6 Mbit/s |
+| `int24` | 6 | 19.2 Mbit/s | 30.0 Mbit/s | 35.4 Mbit/s |
+| `float` | 8 | 25.6 Mbit/s | 40.0 Mbit/s | 47.2 Mbit/s |
+
+For AM and the other 48 kHz modes the rates are much lower; for example, an Airspy HF+ server at 92.1875 kHz (1.475 MHz / 16) needs 2.95 Mbit/s in `int16` and 5.9 Mbit/s in `float`.
+
+Example:
+
+```sh
+# FM from a SpyServer on the local network, 16-bit signed integer WAV output
+airspy-fmradion -t spyserver -q \
+    -c host=192.168.1.10,port=5555,freq=82500000 \
+    -W output_s16_le.wav
+```
 
 ## Authors and contributors
 

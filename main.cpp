@@ -54,6 +54,7 @@
 #include "RealtimeThread.h"
 #include "RtlSdrSource.h"
 #include "SoftFM.h"
+#include "SpyServerSource.h"
 #include "StatusPrinter.h"
 #include "Utility.h"
 #include "git.h"
@@ -84,6 +85,7 @@ static void usage() {
       "                   - airspy: Airspy R2\n"
       "                   - airspyhf: Airspy HF+\n"
       "                   - filesource: File Source\n"
+      "                   - spyserver: Airspy SpyServer (IQ over TCP)\n"
       "  -q             Quiet mode\n"
       "  -v             Show output/queue/SDR drop counters on the status "
       "line\n"
@@ -219,6 +221,24 @@ static void usage() {
       "  raw               Set if the file is raw binary.\n"
       "  format=<string>   Set the file format for the raw binary file.\n"
       "                    (formats: U8_LE, S8_LE, S16_LE, S24_LE, FLOAT)\n"
+      "\n"
+      "Configuration options for SpyServer (IQ over TCP):\n"
+      "  host=<string>     Server host name or IP address (default 127.0.0.1)\n"
+      "  port=<int>        Server TCP port (default 5555)\n"
+      "  freq=<int>        Frequency of radio station in Hz (default "
+      "100000000)\n"
+      "  srate=<int>       IQ sample rate in Hz; must be a rate the server\n"
+      "                    offers ('list' to show them). Default: the lowest\n"
+      "                    offered rate at or above the demodulator rate\n"
+      "                    (384k for FM, 48k for the other modes)\n"
+      "  decimation=<int>  Decimation stage, instead of srate\n"
+      "  format=<string>   IQ format: auto, float, int24, int16, uint8\n"
+      "                    (default auto: int16, or uint8 for RTL-SDR)\n"
+      "  gain=<int>        Gain index; sent only if the server allows "
+      "control\n"
+      "  blklen=<int>      Block length in samples (1024 to 65536)\n"
+      "  timeout=<int>     Connect, handshake and receive timeout in ms\n"
+      "                    (default 5000)\n"
       "\n";
 
   fmt::print(stderr, "{}", usage_string);
@@ -250,6 +270,26 @@ static bool sndfile_has_mp3_support() {
   return false;
 }
 
+// Return the demodulator input rate in Hz for a modulation type. The IF
+// resampler converts the source IQ stream to this rate, and is bypassed when
+// the source rate already equals it.
+static double demodulator_target_rate(ModType modtype) {
+  switch (modtype) {
+  case ModType::FM:
+    return FmDecoder::sample_rate_if;
+  case ModType::NBFM:
+    return NbfmDecoder::internal_rate_pcm;
+  case ModType::AM:
+  case ModType::DSB:
+  case ModType::USB:
+  case ModType::LSB:
+  case ModType::CW:
+  case ModType::WSPR:
+    return AmDecoder::internal_rate_pcm;
+  }
+  return 0.0; // unreachable
+}
+
 static bool get_device(std::vector<std::string> &devnames, DevType devtype,
                        std::unique_ptr<Source> &up_srcsdr, int devidx) {
   // Get device names.
@@ -265,6 +305,9 @@ static bool get_device(std::vector<std::string> &devnames, DevType devtype,
     break;
   case DevType::FileSource:
     FileSource::get_device_names(devnames);
+    break;
+  case DevType::SpyServer:
+    SpyServerSource::get_device_names(devnames);
     break;
   }
 
@@ -297,6 +340,9 @@ static bool get_device(std::vector<std::string> &devnames, DevType devtype,
     break;
   case DevType::FileSource:
     up_srcsdr = std::make_unique<FileSource>(devidx);
+    break;
+  case DevType::SpyServer:
+    up_srcsdr = std::make_unique<SpyServerSource>(devidx);
     break;
   }
 
@@ -684,11 +730,14 @@ int main(int argc, char **argv) {
     devtype = DevType::AirspyHF;
   } else if (strcasecmp(devtype_str.c_str(), "filesource") == 0) {
     devtype = DevType::FileSource;
+  } else if (strcasecmp(devtype_str.c_str(), "spyserver") == 0) {
+    devtype = DevType::SpyServer;
   } else {
     fmt::println(
         stderr,
         "ERROR: wrong device type (-t option) must be one of the following:");
-    fmt::println(stderr, "        rtlsdr, airspy, airspyhf, filesource");
+    fmt::println(stderr,
+                 "        rtlsdr, airspy, airspyhf, filesource, spyserver");
     exit(1);
   }
 
@@ -872,6 +921,11 @@ int main(int argc, char **argv) {
     exit(1);
   }
 
+  // Tell the source the demodulator input rate; a source may use it to choose
+  // a default sample rate in configure().
+  const double target_rate = demodulator_target_rate(modtype);
+  up_srcsdr->set_target_rate(target_rate);
+
   // Configure device and start streaming.
   if (!up_srcsdr->configure(config_str)) {
     fmt::println(stderr, "ERROR: configuration: {}", up_srcsdr->error());
@@ -896,9 +950,6 @@ int main(int argc, char **argv) {
 
   bool enable_downsampling = true;
   double if_decimation_ratio = 1.0;
-  const double fm_target_rate = FmDecoder::sample_rate_if;
-  const double am_target_rate = AmDecoder::internal_rate_pcm;
-  const double nbfm_target_rate = NbfmDecoder::internal_rate_pcm;
 
   // Configure blocksize.
   switch (devtype) {
@@ -913,6 +964,11 @@ int main(int argc, char **argv) {
     if_blocksize = 16384;
     break;
   case DevType::FileSource:
+    if_blocksize = 2048;
+    break;
+  case DevType::SpyServer:
+    // Sets only the status refresh interval; the source derives its own
+    // block length from the IQ rate.
     if_blocksize = 2048;
     break;
   }
@@ -935,22 +991,7 @@ int main(int argc, char **argv) {
   }
 
   // Configure if_decimation_ratio.
-  switch (modtype) {
-  case ModType::FM:
-    if_decimation_ratio = ifrate / fm_target_rate;
-    break;
-  case ModType::NBFM:
-    if_decimation_ratio = ifrate / nbfm_target_rate;
-    break;
-  case ModType::AM:
-  case ModType::DSB:
-  case ModType::USB:
-  case ModType::LSB:
-  case ModType::CW:
-  case ModType::WSPR:
-    if_decimation_ratio = ifrate / am_target_rate;
-    break;
-  }
+  if_decimation_ratio = ifrate / target_rate;
 
   // Show decoding modulation type.
   fmt::println(stderr, "Decoding modulation type: {}", modtype_str);
@@ -1440,6 +1481,13 @@ int main(int argc, char **argv) {
   }
   // Terminate receiver thread.
   up_srcsdr->stop();
+  // A source that failed while streaming (for example, a SpyServer that
+  // closed the connection, or an RTL-SDR read error) reports why here;
+  // stop() has joined the source thread, so error() is safe to read.
+  const bool source_failed = !(*up_srcsdr);
+  if (source_failed) {
+    fmt::println(stderr, "ERROR: source: {}", up_srcsdr->error());
+  }
 
   if (!quietmode) {
     print_summary(*audio_output, source_buffer, *up_srcsdr, decode_stats);
@@ -1456,6 +1504,7 @@ int main(int argc, char **argv) {
 
   // Destructors of the source driver and other objects
   // will perform the proper cleanup.
+  return source_failed ? 1 : 0;
 }
 
 // end

@@ -1,0 +1,146 @@
+# SpyServer Protocol and Third-Party Client Integration
+
+Dec 8, 2026 · @Kenji Rikitake
+
+## Overview
+
+SpyServer is Airspy's closed-source IQ streaming server. It serves Airspy R2/Mini, Airspy HF+ and RTL-SDR hardware to SDR# and compatible clients over one TCP connection, port 5555 by default.
+
+Airspy publishes no formal specification. The de facto definition is a C header, `spyserver_protocol.h`, copied into several open-source clients (see References). This document follows that header and the behaviour of the SDR++ client. Check exact constant values against the header rather than treating this text as authoritative.
+
+The protocol is binary and little-endian, and every field is a `uint32`. The client sends small commands; the server sends tagged messages, mostly sample data.
+
+## Wire format
+
+Every client command is an 8-byte header plus a body. Every server message is a 20-byte header plus a body.
+
+### Client to server commands
+
+Header: `{CommandType, BodySize}`, then `BodySize` bytes of body.
+
+| Command | Value | Body |
+| --- | --- | --- |
+| `SPYSERVER_CMD_HELLO` | 0 | Client protocol version (`uint32`), then a free-form client name string |
+| `SPYSERVER_CMD_SET_SETTING` | 2 | `{SettingType, value...}` |
+| `SPYSERVER_CMD_PING` | 3 | None; the server answers with a `PONG` message |
+
+The header's protocol version constant is 2.0.1700, packed as `(major << 24) | (minor << 16) | build`.
+
+### Settings
+
+| Group | Setting | Value |
+| --- | --- | --- |
+| General | `STREAMING_MODE` | 0 |
+| General | `STREAMING_ENABLED` | 1 |
+| General | `GAIN` | 2 |
+| IQ | `IQ_FORMAT` | 100 |
+| IQ | `IQ_FREQUENCY` | 101 |
+| IQ | `IQ_DECIMATION` | 102 |
+| IQ | `IQ_DIGITAL_GAIN` | 103 |
+| FFT | `FFT_FORMAT` | 200 |
+| FFT | `FFT_FREQUENCY` | 201 |
+| FFT | `FFT_DECIMATION` | 202 |
+| FFT | `FFT_DB_OFFSET` | 203 |
+| FFT | `FFT_DB_RANGE` | 204 |
+| FFT | `FFT_DISPLAY_PIXELS` | 205 |
+
+### Server to client messages
+
+Header: `{ProtocolID, MessageType, StreamType, SequenceNumber, BodySize}`.
+
+- `ProtocolID` carries the server's protocol version. Clients usually check only that major and minor match.
+- `MessageType`: the low 16 bits are the type; SDR++ masks off the upper 16 bits as flags.
+- `SequenceNumber` counts per stream. The server drops data for a slow client rather than blocking the device, so a gap means lost data.
+
+| Message type | Value |
+| --- | --- |
+| `DEVICE_INFO` | 0 |
+| `CLIENT_SYNC` | 1 |
+| `PONG` | 2 |
+| `READ_SETTING` | 3 |
+| IQ data: uint8 / int16 / int24 / float | 100 / 101 / 102 / 103 |
+| AF data: uint8 / int16 / int24 / float | 200 / 201 / 202 / 203 |
+| FFT data: DINT4 / uint8 | 300 / 301 |
+
+### Stream types and formats
+
+Stream types are bit values: status 0, IQ 1, AF 2, FFT 4. Streaming modes combine them: IQ only 1, AF only 2, FFT only 4, FFT+IQ 5, FFT+AF 6.
+
+Stream formats: invalid 0, uint8 1, int16 2, int24 3, float 4, DINT4 5. DINT4 packs two 4-bit FFT bins per byte.
+
+AF streaming is defined in the header, but as far as I know SpyServer serves only IQ and FFT in practice. Demodulation happens on the client.
+
+## Session sequence
+
+A session is a handshake, two server status messages, a series of settings, and then continuous data.
+
+1. The client connects to TCP port 5555 and sends `HELLO`.
+2. The server replies with `DEVICE_INFO`:
+   - device type (Airspy One, Airspy HF+, RTL-SDR) and serial number
+   - `MaximumSampleRate` and `MaximumBandwidth`
+   - `DecimationStageCount` and `MinimumIQDecimation`, the server operator's bandwidth limit
+   - `GainStageCount` and `MaximumGainIndex`
+   - minimum and maximum frequency, ADC resolution, and `ForcedIQFormat`
+3. The server sends `CLIENT_SYNC`:
+   - `CanControl`
+   - current gain
+   - device, IQ and FFT center frequencies
+   - min/max allowed IQ and FFT center frequencies
+4. The client sends `SET_SETTING` commands: streaming mode, IQ format, IQ decimation and IQ frequency, plus FFT parameters if it wants a server-side spectrum. It sends `STREAMING_ENABLED = 1` last.
+5. Data messages arrive continuously. A new `CLIENT_SYNC` arrives whenever another client retunes the hardware.
+
+### Sample rate
+
+Decimation is by powers of two, so the IQ sample rate is `MaximumSampleRate >> decimation`. A client picks a decimation stage at or above `MinimumIQDecimation`; it cannot request an arbitrary rate.
+
+### Multiple clients
+
+One device is shared by several clients. The first client controls the hardware center frequency and gain, and only if `allow_control` is enabled in `spyserver.config`.
+
+Each client gets its own DDC slice. A client without control can still set its own `IQ_FREQUENCY`, but only within the `Min/MaxIQCenterFrequency` window from `CLIENT_SYNC`. The server does the tuning and decimation separately for each client.
+
+## FFT stream and security
+
+The server computes the FFT and sends bins already scaled to the client's dB offset, dB range and display pixel count. This lets SDR# show a wide waterfall over a slow link while receiving only a narrow IQ stream. The DINT4 format halves FFT bandwidth again.
+
+The protocol has no authentication and no encryption. Access control is limited to network reachability and the server's control and bandwidth settings. For a server exposed beyond a trusted network, use an SSH tunnel or a VPN.
+
+## Third-party client integration
+
+Third-party software can implement the client directly, reuse an existing implementation, or read IQ from a command-line client through a pipe.
+
+1. **Implement the client.** The protocol is small: a handshake, about a dozen settings and a fixed-header message loop. The SDR++ `spyserver_source` module is the cleanest reference and uses the same constants as SDR#.
+2. **Reuse an existing implementation.** The gr-osmosdr SpyServer source makes SpyServer available to GNU Radio and gqrx. Copy or link the SDR++ client class for C++ applications.
+3. **Pipe IQ through stdout.** `ss_client` from spyserver_client writes IQ in the style of `rtl_sdr`, so any program that reads raw IQ on stdin can use SpyServer without protocol code.
+
+### Implementation pitfalls
+
+- Read the 20-byte header, then exactly `BodySize` bytes. TCP is a byte stream, so one `recv()` may return a partial message or several messages.
+- Check only the major and minor protocol version.
+- Send every setting before `STREAMING_ENABLED = 1`.
+- Handle `CLIENT_SYNC` at any time, not only after the handshake.
+- Respect `MinimumIQDecimation` and `ForcedIQFormat` from `DEVICE_INFO`.
+- Send `GAIN` or retune the device only when `CanControl` is set.
+- Accept power-of-two fractions of `MaximumSampleRate` as the IQ rate, or resample downstream.
+
+### Licensing
+
+SpyServer itself is closed-source freeware. The protocol header circulates in GPL-licensed client code (spyserver_client and gr-osmosdr are GPL-3.0). If you distribute a client, check the license of the header copy you start from.
+
+## References
+
+The SDR++ module is the main reference for the protocol constants and client logic. The other repositories show alternative integrations.
+
+| Project | Language, license | Key files | Role |
+| --- | --- | --- | --- |
+| [SDR++ (AlexandreRouma/SDRPlusPlus)](https://github.com/AlexandreRouma/SDRPlusPlus) | C++, GPL-3.0 | [spyserver_protocol.h](https://github.com/AlexandreRouma/SDRPlusPlus/blob/master/source_modules/spyserver_source/src/spyserver_protocol.h), [spyserver_client.h](https://github.com/AlexandreRouma/SDRPlusPlus/blob/master/source_modules/spyserver_source/src/spyserver_client.h), [spyserver_client.cpp](https://github.com/AlexandreRouma/SDRPlusPlus/blob/master/source_modules/spyserver_source/src/spyserver_client.cpp) in `source_modules/spyserver_source/src/` | Protocol constants and structs (.h); the .cpp defines the free function connect() and the methods of client class `SpyServerClientClass` with `sendHandshake`, `setSetting`, `startStream`, `dataHandler` |
+| [spyserver_client (miweber67)](https://github.com/miweber67/spyserver_client) | C++, GPL-3.0 | `ss_client.cc`, `ss_client_if.cc/.h`, `tcp_client.cc/.h`, `spyserver_protocol.h` | Linux command-line client with rtl_sdr-like IQ and rtl_power-like spectrum output (alpha) |
+| [gr-osmosdr SpyServer fork (racerxdl)](https://github.com/racerxdl/gr-osmosdr) | C++, GPL-3.0 | [lib/spyserver/spyserver_source_c.h](https://github.com/racerxdl/gr-osmosdr/blob/master/lib/spyserver/spyserver_source_c.h) and the other files in `lib/spyserver/` | GNU Radio source block `spyserver_source_c` by Lucas Teske; used by gqrx |
+| [spy2go (racerxdl)](https://github.com/racerxdl/spy2go) | Go; license not stated in the README | `_examples/` folder; API documented on godoc under github.com/racerxdl/spy2go | Go client library by Lucas Teske; work in progress, supports int16 IQ and FFT streams |
+| [gr-osmosdr upstream (Osmocom)](https://gitea.osmocom.org/sdr/gr-osmosdr) | C++, GPL-3.0 | | Upstream generic SDR source block; the SpyServer patch was proposed there in 2018 |
+
+Further reading:
+
+- [SpyServer support on gr-osmosdr](https://lists.osmocom.org/pipermail/osmocom-sdr/2018-June/001790.html), Lucas Teske's 2018 osmocom-sdr post
+- [GQRX and gr-osmosdr now with support for SpyServer](https://www.rtl-sdr.com/gqrx-and-gr-osmosdr-now-with-support-for-spyserver/), rtl-sdr.com
+- [Setting up and using the SpyServer remote streaming server with an RTL-SDR](https://www.rtl-sdr.com/rtl-sdr-tutorial-setting-up-and-using-the-spyserver-remote-streaming-server-with-an-rtl-sdr/), rtl-sdr.com

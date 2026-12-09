@@ -255,7 +255,9 @@ set(sfmbase_SOURCES
     sfmbase/PilotPhaseLock.cpp
     sfmbase/RealtimeThread.cpp
     sfmbase/RtlSdrSource.cpp
-    sfmbase/StatusPrinter.cpp)
+    sfmbase/SpyServerSource.cpp
+    sfmbase/StatusPrinter.cpp
+    sfmbase/TcpClient.cpp)
 
 set(sfmbase_HEADERS
     include/AfSimpleAgc.h
@@ -284,7 +286,10 @@ set(sfmbase_HEADERS
     include/RtlSdrSource.h
     include/Source.h
     include/SoftFM.h
+    include/SpyServerProtocol.h
+    include/SpyServerSource.h
     include/StatusPrinter.h
+    include/TcpClient.h
     include/Utility.h)
 
 # cmake-format: off
