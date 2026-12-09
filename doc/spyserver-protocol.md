@@ -102,6 +102,8 @@ A session is a handshake, two server status messages, a series of settings, and 
 
 Decimation is by powers of two, so the IQ sample rate is `MaximumSampleRate >> decimation`. A client picks a decimation stage at or above `MinimumIQDecimation`; it cannot request an arbitrary rate.
 
+The decimation can be 0 to `DecimationStageCount` inclusive. On an Airspy HF+ server at 384000 Hz (`DecimationStageCount` 7), decimation 7 was accepted: the server sent a `CLIENT_SYNC` with the window of that decimation and streamed at 3000 Hz. Decimation 8 was ignored without notice: no `CLIENT_SYNC` for it, and the server streamed at the full 384000 Hz (decimation 0). A client cannot see a rejected decimation except by measuring the received rate.
+
 ### Multiple clients
 
 One device is shared by several clients. The first client controls the hardware center frequency and gain, and only if `allow_control` is enabled in `spyserver.config`.
@@ -150,6 +152,7 @@ Third-party software can implement the client directly, reuse an existing implem
 - Handle `CLIENT_SYNC` at any time, not only after the handshake.
 - Treat each `CLIENT_SYNC` that arrives before the first IQ message as a reply to a setting. It describes an intermediate state: the window of decimation 0, or the IQ center before `IQ_FREQUENCY`. Check the requested frequency against the last one when the first IQ message arrives.
 - Respect `MinimumIQDecimation` and `ForcedIQFormat` from `DEVICE_INFO`.
+- Do not send a decimation above `DecimationStageCount`: the server ignores it and streams at the full rate.
 - Send `GAIN` or retune the device only when `CanControl` is set.
 - Accept power-of-two fractions of `MaximumSampleRate` as the IQ rate, or resample downstream.
 

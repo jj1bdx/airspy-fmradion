@@ -146,7 +146,7 @@ airspy-fmradion is GPL-3.0, and SDR++, spyserver_client and gr-osmosdr are GPL-3
 1. Whether the HELLO name has a NUL terminator. **Seen 2026-12-09 (server D, capture):** the client sends none, and the server accepts it.
 2. Meaning of `GAIN` value: assumed gain index in `0..MaximumGainIndex`. **Measured 2026-12-09 (server D, HF+):** an index from 0 to 8, 6.0 dB per step, 8 the highest level; the server's own value 10 (above `MaximumGainIndex`) gives the same level as 8 (`doc/spyserver-protocol.md`, "Gain values").
 3. Meaning and range of `IQ_DIGITAL_GAIN`. Do not send it in v1 unless the user needs it (step 8 in section 9 is gated on this). **Measured 2026-12-09 (server D, HF+):** about 1.0 dB per unit, 0 the same as not sent, applied to every format, per client (no control needed); int16 clips at 20 on a -17 dBFS signal.
-4. Whether `DecimationStageCount` is an inclusive or exclusive upper bound for the decimation value. Default selection uses `n < DecimationStageCount`; an explicit `decimation=DecimationStageCount` is accepted only after the check. **Seen 2026-12-09 (server D):** for 1475000 Hz the server reports 9 stages; the client accepts 0 to 8, and `decimation=8` (5761 Hz) streams at the expected rate. Whether the server accepts 9 is untested.
+4. Whether `DecimationStageCount` is an inclusive or exclusive upper bound for the decimation value. Default selection uses `n < DecimationStageCount`; an explicit `decimation=DecimationStageCount` is accepted only after the check. **Seen 2026-12-09 (server D):** for 1475000 Hz the server reports 9 stages; the client accepts 0 to 8, and `decimation=8` (5761 Hz) streams at the expected rate. Whether the server accepts 9 is untested. **Seen 2026-12-09 (server D at 384000 Hz, 7 stages, raw probe, section 11):** the bound is inclusive: decimation 7 (= `DecimationStageCount`) was accepted (3000 Hz, window for that decimation); decimation 8 was ignored without a CLIENT_SYNC, and the server streamed at decimation 0. The client keeps refusing `decimation=DecimationStageCount` (user decision, 2026-12-09: that stage, 3000 Hz here or 2880 Hz at 1475000 Hz, is below every demodulator rate).
 5. Whether the server answers a SET_SETTING (it appears to send a CLIENT_SYNC only when state changes). The design does not depend on an answer; the measured data rate check (section 3.4) detects a wrong rate. **Seen 2026-12-09 (server D, control off):** a CLIENT_SYNC after `STREAMING_MODE` or `IQ_FORMAT` and one after `IQ_DECIMATION`, none after `IQ_FREQUENCY`, all before the first IQ message (section 3.4).
 6. Whether the server closes idle connections between the handshake and `STREAMING_ENABLED`. **Seen 2026-12-09 (server D, section 11):** idle gaps of 10 to 300 s after `configure()` were followed by normal streaming; after 600 s the server had closed the connection. So the server closes an idle connection after somewhere between 300 and 600 s.
 7. The IQ message body size the server uses (the design handles any size up to 1 MiB).
@@ -757,12 +757,12 @@ Build with `-fsanitize=address,undefined` and `-fsanitize=thread` in a scratch b
 4. Server with `allow_control` off: confirm `CanControl=0` handling; two simultaneous clients with different frequencies in the window. **Done 2026-12-09 for one client (server D, section 11)**; two clients done 2026-12-09 (server D, section 11): control goes to one client only, so the resend limit was not reached.
 5. WiFi and a remote host: observe sequence gaps and the exit summary; repeat with `format=int16` and `uint8`.
 6. Capture the first exchange with a packet capture to confirm body sizes 48 and 36, and the HELLO name termination. **Done 2026-12-09 (server D, through a `socat` relay):** DEVICE_INFO 48 bytes, CLIENT_SYNC 40 bytes, HELLO name without NUL accepted (section 11).
-7. Measure the received sample rate against the expected rate (the 5 percent check) to confirm the decimation semantics, including whether `decimation = DecimationStageCount` is accepted. **Done 2026-12-09 for stages 0 to 8 (server D, section 11)**; `decimation = DecimationStageCount` is refused by the client and untested on the server.
+7. Measure the received sample rate against the expected rate (the 5 percent check) to confirm the decimation semantics, including whether `decimation = DecimationStageCount` is accepted. **Done 2026-12-09 for stages 0 to 8 (server D, section 11)**; `decimation = DecimationStageCount` is refused by the client; **the server accepts it (server D, 2026-12-09, raw probe, section 11)** and ignores a larger value.
 
 **To test with a real server** (decided to defer to real hardware; these items have no answer in the protocol header):
 
 - Retuning: when `CanControl` is true, does setting `IQ_FREQUENCY` also move the device center (`DeviceCenterFrequency` in the next CLIENT_SYNC)? The result decides whether the DC spike warning (section 4) needs a more active remedy. **Answered 2026-12-09 (server D):** yes, to `freq` exactly, without a CLIENT_SYNC (section 11); the startup DC spike check takes it into account since `ab86d0b`.
-- Whether `decimation = DecimationStageCount` is valid (section 2.7, item 4).
+- Whether `decimation = DecimationStageCount` is valid (section 2.7, item 4). **Answered 2026-12-09 (server D):** yes; a larger value is ignored without notice.
 - The `GAIN` value semantics and the `IQ_DIGITAL_GAIN` semantics (section 2.7, items 2 and 3). **Measured 2026-12-09 (server D).**
 - The scale of int16, int24 and float samples, and whether all server versions accept float and int24 for each device type (items 9 and 10).
 - Whether the server drops idle connections between `configure()` and `start()` (item 6). **Seen 2026-12-09 (server D):** not within 300 s; closed by 600 s (section 11). airspy-fmradion starts streaming milliseconds after `configure()`, so this does not affect it.
@@ -854,6 +854,7 @@ Step 6 is the first commit that makes the feature usable; steps 2 to 5 add code 
 7. **Target rate handoff:** `Source::set_target_rate(double)` with `get_target_rate()`; the interface text is in section 5.4 and has its own commit (section 9, step 1). The user reviewed and accepted the interface as proposed: `double` type, non-virtual, default 0.0 meaning no preference.
 8. **Low-rate warning:** always printed when the IQ rate is below the target, including small shortfalls such as 375 kHz against 384 kHz (section 5.5).
 9. **Digital gain:** `dgain` is not implemented for now. Section 9, step 8 is deferred.
+10. **Highest decimation (2026-12-09):** the client keeps refusing `decimation=DecimationStageCount`, although the server accepts it (section 11, item 7a): that stage is below every demodulator rate.
 
 ### Open items
 
@@ -1189,3 +1190,22 @@ The user asked for this test (remaining-test item 14). In airspy-fmradion the ga
 | 600 s | stream ended at once | none | 0 | 0 | `SpyServer: connection closed by the server` |
 
 The sample counts are 360 to 375 kHz over the 3 s window because the window includes the delay to the first block; the rate itself is 384000 Hz. Server D keeps a connection left idle for at least 300 s after the settings and streams normally once `STREAMING_ENABLED` arrives; by 600 s it had closed the connection. With 600 s, `start()` succeeded (sending `STREAMING_ENABLED` to a closed connection does not fail at once), and the first read found the connection closed: the source reported `connection closed by the server` 0.01 s after `start()`, with no hang. The exact closing time between 300 and 600 s was not measured (a `socat` relay that logs the close would show it). airspy-fmradion calls `start()` milliseconds after `configure()`, so this limit does not affect it.
+
+### 2026-12-09: server D: decimation equal to DecimationStageCount (item 7a)
+
+The user asked for this test (remaining-test item 7a), which needs a raw probe: the client refuses `decimation=DecimationStageCount`. The `probe` harness (`work/spyserver-harness/probe.cpp`) sends the same settings as `SpyServerSource` with any decimation. Server D: HF+ at 384000 Hz, `DecimationStageCount` 7 (the client accepts 0 to 6), control allowed. FM 82.5 MHz, int16, 5 s each, one after another.
+
+| Decimation | Expected rate | Delivered (samples / 5 s) | CLIENT_SYNC window after the settings | Server's response |
+|---|---|---|---|---|
+| 5 | 12000 Hz | 11832 Hz | 5156 to 1699994844 Hz | normal |
+| 6 | 6000 Hz | 5916 Hz | 2578 to 1699997422 Hz | normal |
+| 7 (= `DecimationStageCount`) | 3000 Hz | 2958 Hz | 1289 to 1699998711 Hz | accepted; 120-byte messages (30 samples, 10 ms) |
+| 8 | 1500 Hz | 378624 Hz | none | ignored; streams at decimation 0 (15360-byte messages) |
+
+The delivered rates are about 1.4 percent below nominal because the 5 s window includes the delay to the first message; each run had 493 IQ messages (10 ms each) and no all-zero message.
+
+Observations:
+
+- `DecimationStageCount` is an inclusive bound: there are `DecimationStageCount` + 1 stages. The windows follow B x 2^-decimation with B = 165000 (165000 / 128 = 1289).
+- A decimation above it is ignored without notice. The client never sends one; its 2 s rate check would warn ("the server delivers about ... Hz, expected ... Hz").
+- The client still refuses `decimation=DecimationStageCount`. That stage is the lowest rate (3000 Hz here, 2880 Hz at 1475000 Hz), below every demodulator rate, so the automatic choice never uses it. The user decided to keep the client as is (2026-12-09).
