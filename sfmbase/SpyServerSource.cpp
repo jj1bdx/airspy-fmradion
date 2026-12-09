@@ -1048,14 +1048,16 @@ bool SpyServerSource::settle(spyserver::ClientSync &prev) {
                    prev.device_center_frequency, lo, hi, m_sample_rate);
     }
   }
-  // No CLIENT_SYNC follows IQ_FREQUENCY when the device center stays, so
-  // take the request as the IQ center; a later CLIENT_SYNC that reports
-  // another center is a change. With control, the window is not checked:
-  // the server moves the device to follow IQ_FREQUENCY. A CLIENT_SYNC for
-  // such a move arrives before the first IQ message, so the device center
-  // in prev is current here.
+  // No CLIENT_SYNC follows IQ_FREQUENCY, so take the request as the IQ
+  // center; a later CLIENT_SYNC that reports another center is a change.
+  // With control, neither the window nor the DC spike is checked: the
+  // server moves the device to follow IQ_FREQUENCY without a
+  // CLIENT_SYNC (a real server retuned from 100 MHz to 810 kHz), so the
+  // device center in prev can be out of date.
   prev.iq_center_frequency = requested;
-  warn_dc_spike(prev);
+  if (prev.can_control == 0) {
+    warn_dc_spike(prev);
+  }
   return true;
 }
 

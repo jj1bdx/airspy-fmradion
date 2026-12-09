@@ -391,9 +391,9 @@ Reblocking: each message is converted straight into `m_pending` (reserve `m_bloc
 `CLIENT_SYNC` before the first IQ message (`43187e2`, 2026-12-09): the server answers the settings of state 5 with CLIENT_SYNC messages that describe intermediate states (section 2.7, item 5): the window of decimation 0 is the device center alone, and the IQ center is the one before `IQ_FREQUENCY`. Evaluating them as mid-stream changes gave a false "outside the server's IQ center range" warning with control off, and a needless `IQ_FREQUENCY` resend with control on. `handle_client_sync()` now only records them. At the first IQ message, `settle()` checks the last one once:
 
 1. With `CanControl` 0: a `freq` outside its window ends the stream with an error that names the window, the IQ rate and the device center; a `freq` inside it prints `SpyServer: control not allowed: device center ... Hz; freq can be ... to ... Hz at ... Hz`. A zero maximum means no window, as in `check_frequency()`.
-2. With `CanControl` 1 the window is not checked: the server moves the device to follow `IQ_FREQUENCY`. `43187e2` assumed that a CLIENT_SYNC for such a move arrives before the first IQ message. Server D sent none when it retuned from 100 MHz to 810 kHz (section 11), so with control the device center in `prev` can be out of date, and the DC spike check of item 4 can then be wrong (open item, section 10).
+2. With `CanControl` 1 the window is not checked: the server moves the device to follow `IQ_FREQUENCY`. `43187e2` assumed that a CLIENT_SYNC for such a move arrives before the first IQ message. Server D sent none when it retuned from 100 MHz to 810 kHz (section 11), so with control the device center in `prev` can be out of date. Since the follow-up to `43187e2` (section 9), item 4 therefore applies only without control.
 3. The requested frequency becomes the IQ center of the baseline for later CLIENT_SYNC messages, since none follows `IQ_FREQUENCY`; `get_frequency()` keeps the requested value.
-4. The DC spike check runs once.
+4. The DC spike check runs once, only with `CanControl` 0 (user decision, 2026-12-09). With control there is no DC spike warning at startup; the mid-stream path warns if a later CLIENT_SYNC reports a device center near the IQ center.
 
 `CLIENT_SYNC` mid-stream (`handle_client_sync`, after the first IQ message):
 
@@ -832,8 +832,9 @@ Commit messages follow CONTRIBUTING.md ("Target: action", short first line). Eac
      - Real server: see section 11, "int16 default on the third server".
    - **Follow-up, 2026-12-09: `SpyServerSource: check the IQ center window at the first IQ message` (`43187e2`).** At the user's request, after the server D tests (section 11). CLIENT_SYNC messages before the first IQ message are only recorded; `settle()` checks the last one (section 3.4). The format line of `print_specific_parms()` adds `(forced by the server)` when `ForcedIQFormat` is nonzero. CHANGES.md entry in the same commit.
      - Tests: streamtest 51 checks (new: the fake server sends CLIENT_SYNC messages when it receives `IQ_DECIMATION`, as server D did; no control with `freq` inside the final window, inside the handshake window only, at the device center, and outside the handshake window; control on with a stale IQ center; control on with `freq` at the device center for the DC spike warning); srctest 83 checks (the forced-format text). All pass under ASan/UBSan and TSan; 7 of the new streamtest checks fail with the previous source.
-     - cpp-expert review: no bug. Applied: the DC spike check in `settle()` also with control on; the error text matched to `check_frequency()`. Not applied: a suspected stale IQ center in later CLIENT_SYNC messages (the stale centers came before `IQ_FREQUENCY` was processed; the two-client tests will show any such case). Accepted: the failure at the first IQ message is fatal, unlike the mid-stream warning, because the server cannot follow the request.
+     - cpp-expert review: no bug. Applied: the DC spike check in `settle()` also with control on (reverted by the next follow-up); the error text matched to `check_frequency()`. Not applied: a suspected stale IQ center in later CLIENT_SYNC messages (the stale centers came before `IQ_FREQUENCY` was processed; the two-client tests will show any such case). Accepted: the failure at the first IQ message is fatal, unlike the mid-stream warning, because the server cannot follow the request.
      - Real server: section 11, server D, retest with the fix.
+   - **Follow-up, 2026-12-09: no DC spike check at startup with control.** Server D retuned from 100 MHz to 810 kHz with control and sent no CLIENT_SYNC (section 11, "first exchange and gain values"), so the device center that `settle()` used could be out of date. At the user's decision, `settle()` runs `warn_dc_spike()` only with `CanControl` 0; the comments in `settle()` and its declaration say why, and the CHANGES.md entry of `43187e2` says "when the server does not allow control". The streamtest case for control on with `freq` at the device center now expects no warning. srctest 83 and streamtest 51 checks pass under ASan/UBSan and TSan. cpp-expert review: no bug; applied its fix to the declaration comment.
 8. **`SpyServerSource: add dgain option`** (deferred; not part of version 1. Do it only after the verification in section 2.7, item 3.)
 
 Step 6 is the first commit that makes the feature usable; steps 2 to 5 add code that the executable does not call until then, which keeps each commit small and reviewable.
@@ -854,7 +855,7 @@ Step 6 is the first commit that makes the feature usable; steps 2 to 5 add code 
 
 ### Open items
 
-- With control, `settle()` (`43187e2`) runs the DC spike check with the device center of the last CLIENT_SYNC, which can be out of date after a retune (section 3.4, item 2; seen on server D). The code comment in `settle()` states the opposite assumption. To decide with the user: skip the check with control, or keep it and correct the comment.
+- Resolved 2026-12-09: with control, `settle()` no longer runs the DC spike check (section 9, follow-up after `43187e2`). With control, the client still cannot see the device center after a retune until a CLIENT_SYNC arrives.
 - The protocol items still marked "to verify" in section 2.7 and the remaining tests in section 8.3 need a real server.
 
 ### Future items

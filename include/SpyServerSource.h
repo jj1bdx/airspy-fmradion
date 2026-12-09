@@ -124,9 +124,11 @@ private:
   /// Before settle(), only record it.
   void handle_client_sync(const spyserver::ClientSync &sync,
                           const spyserver::ClientSync &prev);
-  /// At the first IQ message: check freq against the window of the last
-  /// CLIENT_SYNC (prev) when control is not allowed, and take freq as the
-  /// IQ center in prev. Returns false after a failure (passed to fail()).
+  /// At the first IQ message: when control is not allowed, check freq
+  /// against the window of the last CLIENT_SYNC (prev) and check the DC
+  /// spike; with control the server may retune without a CLIENT_SYNC, so
+  /// neither is checked. Take freq as the IQ center in prev. Returns false
+  /// after a failure (passed to fail()).
   bool settle(spyserver::ClientSync &prev);
   /// Print a warning when the DC spike of a zero-IF device falls near the
   /// IQ center, that is, inside the audio passband.
