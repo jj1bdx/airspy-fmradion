@@ -143,9 +143,9 @@ airspy-fmradion is GPL-3.0, and SDR++, spyserver_client and gr-osmosdr are GPL-3
 
 ### 2.7 Items not defined by the header (to verify with a real server)
 
-1. Whether the HELLO name has a NUL terminator.
-2. Meaning of `GAIN` value: assumed gain index in `0..MaximumGainIndex`.
-3. Meaning and range of `IQ_DIGITAL_GAIN`. Do not send it in v1 unless the user needs it (step 8 in section 9 is gated on this).
+1. Whether the HELLO name has a NUL terminator. **Seen 2026-12-09 (server D, capture):** the client sends none, and the server accepts it.
+2. Meaning of `GAIN` value: assumed gain index in `0..MaximumGainIndex`. **Measured 2026-12-09 (server D, HF+):** an index from 0 to 8, 6.0 dB per step, 8 the highest level; the server's own value 10 (above `MaximumGainIndex`) gives the same level as 8 (`doc/spyserver-protocol.md`, "Gain values").
+3. Meaning and range of `IQ_DIGITAL_GAIN`. Do not send it in v1 unless the user needs it (step 8 in section 9 is gated on this). **Measured 2026-12-09 (server D, HF+):** about 1.0 dB per unit, 0 the same as not sent, applied to every format, per client (no control needed); int16 clips at 20 on a -17 dBFS signal.
 4. Whether `DecimationStageCount` is an inclusive or exclusive upper bound for the decimation value. Default selection uses `n < DecimationStageCount`; an explicit `decimation=DecimationStageCount` is accepted only after the check. **Seen 2026-12-09 (server D):** for 1475000 Hz the server reports 9 stages; the client accepts 0 to 8, and `decimation=8` (5761 Hz) streams at the expected rate. Whether the server accepts 9 is untested.
 5. Whether the server answers a SET_SETTING (it appears to send a CLIENT_SYNC only when state changes). The design does not depend on an answer; the measured data rate check (section 3.4) detects a wrong rate. **Seen 2026-12-09 (server D, control off):** a CLIENT_SYNC after `STREAMING_MODE` or `IQ_FORMAT` and one after `IQ_DECIMATION`, none after `IQ_FREQUENCY`, all before the first IQ message (section 3.4).
 6. Whether the server closes idle connections between the handshake and `STREAMING_ENABLED`.
@@ -153,7 +153,7 @@ airspy-fmradion is GPL-3.0, and SDR++, spyserver_client and gr-osmosdr are GPL-3
 8. Typical `MaximumSampleRate` per device type (section 5.6 uses assumed values).
 9. The scale of the int16, int24 and float IQ samples. Assumed: `v / 32768`, `v / 8388608`, and float full scale +-1.0. The float scale is the most important because float is the default for non-RTL-SDR servers. **Checked 2026-12-09:** int16 agrees with float (server C); int24 and uint8 also agree within 0.2 dB of IF level (server D).
 10. Whether every server version and device type accepts `IQ_FORMAT` float and int24, and what `ForcedIQFormat` values occur in practice. **Seen 2026-12-09 (server D, HF+):** float and int24 accepted; `force_8bit = 1` in `spyserver.config` gives `ForcedIQFormat` uint8.
-11. Whether setting `IQ_FREQUENCY` moves the device center when `CanControl` is true (see the "To test with a real server" list in section 8.3).
+11. Whether setting `IQ_FREQUENCY` moves the device center when `CanControl` is true (see the "To test with a real server" list in section 8.3). **Seen 2026-12-09 (server D):** the server tuned from 100 MHz to 810 kHz, but no CLIENT_SYNC followed, so the new device center was not reported.
 
 ## 3. Class design
 
@@ -391,7 +391,7 @@ Reblocking: each message is converted straight into `m_pending` (reserve `m_bloc
 `CLIENT_SYNC` before the first IQ message (`43187e2`, 2026-12-09): the server answers the settings of state 5 with CLIENT_SYNC messages that describe intermediate states (section 2.7, item 5): the window of decimation 0 is the device center alone, and the IQ center is the one before `IQ_FREQUENCY`. Evaluating them as mid-stream changes gave a false "outside the server's IQ center range" warning with control off, and a needless `IQ_FREQUENCY` resend with control on. `handle_client_sync()` now only records them. At the first IQ message, `settle()` checks the last one once:
 
 1. With `CanControl` 0: a `freq` outside its window ends the stream with an error that names the window, the IQ rate and the device center; a `freq` inside it prints `SpyServer: control not allowed: device center ... Hz; freq can be ... to ... Hz at ... Hz`. A zero maximum means no window, as in `check_frequency()`.
-2. With `CanControl` 1 the window is not checked: the server moves the device to follow `IQ_FREQUENCY`, and a CLIENT_SYNC for such a move arrives before the first IQ message.
+2. With `CanControl` 1 the window is not checked: the server moves the device to follow `IQ_FREQUENCY`. `43187e2` assumed that a CLIENT_SYNC for such a move arrives before the first IQ message. Server D sent none when it retuned from 100 MHz to 810 kHz (section 11), so with control the device center in `prev` can be out of date, and the DC spike check of item 4 can then be wrong (open item, section 10).
 3. The requested frequency becomes the IQ center of the baseline for later CLIENT_SYNC messages, since none follows `IQ_FREQUENCY`; `get_frequency()` keeps the requested value.
 4. The DC spike check runs once.
 
@@ -755,17 +755,17 @@ Build with `-fsanitize=address,undefined` and `-fsanitize=thread` in a scratch b
 3. RTL-SDR server: FM and AM; check the real `MaximumSampleRate` and `DecimationStageCount`; check that `auto` selects uint8.
 4. Server with `allow_control` off: confirm `CanControl=0` handling; two simultaneous clients with different frequencies in the window. **Done 2026-12-09 for one client (server D, section 11)**; two clients still to test.
 5. WiFi and a remote host: observe sequence gaps and the exit summary; repeat with `format=int16` and `uint8`.
-6. Capture the first exchange with a packet capture to confirm body sizes 48 and 36, and the HELLO name termination.
+6. Capture the first exchange with a packet capture to confirm body sizes 48 and 36, and the HELLO name termination. **Done 2026-12-09 (server D, through a `socat` relay):** DEVICE_INFO 48 bytes, CLIENT_SYNC 40 bytes, HELLO name without NUL accepted (section 11).
 7. Measure the received sample rate against the expected rate (the 5 percent check) to confirm the decimation semantics, including whether `decimation = DecimationStageCount` is accepted. **Done 2026-12-09 for stages 0 to 8 (server D, section 11)**; `decimation = DecimationStageCount` is refused by the client and untested on the server.
 
 **To test with a real server** (decided to defer to real hardware; these items have no answer in the protocol header):
 
 - Retuning: when `CanControl` is true, does setting `IQ_FREQUENCY` also move the device center (`DeviceCenterFrequency` in the next CLIENT_SYNC)? The result decides whether the DC spike warning (section 4) needs a more active remedy.
 - Whether `decimation = DecimationStageCount` is valid (section 2.7, item 4).
-- The `GAIN` value semantics and the `IQ_DIGITAL_GAIN` semantics (section 2.7, items 2 and 3).
+- The `GAIN` value semantics and the `IQ_DIGITAL_GAIN` semantics (section 2.7, items 2 and 3). **Measured 2026-12-09 (server D).**
 - The scale of int16, int24 and float samples, and whether all server versions accept float and int24 for each device type (items 9 and 10).
 - Whether the server drops idle connections between `configure()` and `start()` (item 6).
-- Whether the HELLO name needs a NUL terminator (item 1).
+- Whether the HELLO name needs a NUL terminator (item 1). **Not needed (server D).**
 
 ## 9. Implementation plan (commit-sized steps)
 
@@ -854,12 +854,13 @@ Step 6 is the first commit that makes the feature usable; steps 2 to 5 add code 
 
 ### Open items
 
-None. The protocol items marked "to verify" in section 2.7 and the tests in section 8.3 still need a real server.
+- With control, `settle()` (`43187e2`) runs the DC spike check with the device center of the last CLIENT_SYNC, which can be out of date after a retune (section 3.4, item 2; seen on server D). The code comment in `settle()` states the opposite assumption. To decide with the user: skip the check with control, or keep it and correct the comment.
+- The protocol items still marked "to verify" in section 2.7 and the remaining tests in section 8.3 need a real server.
 
 ### Future items
 
 - Automatic reconnect after a server close.
-- The `dgain` option, after its semantics are tested with a real server (section 2.7, item 3).
+- The `dgain` option. Its semantics were measured on 2026-12-09 (section 2.7, item 3): about 1 dB per unit, per client, for every format. Useful for weak signals with int16 or uint8; a warning about clipping is needed.
 - Automatic format downgrade when the server does not support the requested format (needs a way to detect rejection, since SET_SETTING has no reply). Less pressing since the default is int16 (`a40579f`).
 
 ### Risks
@@ -1059,3 +1060,31 @@ Observations:
 - With uint8 the stations near 100 MHz are close to the quantization floor (IF level -61 to -66 dB, against -77 dB with int16 earlier). Stereo lock at 100.0 and 100.2 MHz came and went in some runs, and the order changed between runs. Stereo lock is therefore no evidence of which frequency the server tuned to.
 - At decimation 3 (184375 Hz) the stereo subcarrier is outside the IQ band; no stereo lock.
 
+### 2026-12-09: server D: first exchange and gain values
+
+Server D as above, with `allow_control = 1` and no forced format. The user asked for these tests (remaining-test items 15 and 16).
+
+First exchange (item 15). `tcpdump` needs root, so airspy-fmradion connected to a local `socat -x -v` relay that forwarded to the server and hex-dumped both directions; this records the TCP payload, not the packet headers. Run: AM at 810 kHz, `decimation=8`, 3 s.
+
+- HELLO: command 0, body 19 bytes: protocol `0x020006A4` (2.0.1700) and the 15 bytes `airspy-fmradion`, no NUL. Accepted.
+- Settings, 16 bytes each: STREAMING_MODE 1, IQ_FORMAT 2, IQ_DECIMATION 8, IQ_FREQUENCY 810000; STREAMING_ENABLED 1 at start and 0 at exit.
+- DEVICE_INFO: header protocol 2.0.1922, body 48 bytes. Device type 2 (HF+), `MaximumSampleRate` 1475000, `MaximumBandwidth` 1270000, `DecimationStageCount` 9, `GainStageCount` 0, `MaximumGainIndex` 8, frequency 0 to 1700000000, resolution 16, `MinimumIQDecimation` 0, `ForcedIQFormat` 0.
+- CLIENT_SYNC: body 40 bytes, the nine documented fields and a tenth field of value 1 (meaning unknown). At the handshake: control 1, gain 10, device, IQ and FFT centers 100 MHz, IQ window 635000 to 1699365000 Hz.
+- In reply to the settings: one CLIENT_SYNC unchanged, one with the window 2480 to 1699997520 Hz (decimation 8). None after IQ_FREQUENCY, although the server tuned to 810 kHz: the IF level was -43 dB, as in the earlier 810 kHz runs. Then 296 int16 IQ messages of 224 bytes.
+- `MaximumBandwidth` / 2 = 635000 is the constant of the window formula (`doc/spyserver-protocol.md`, "Multiple clients").
+
+GAIN (item 16): `gain=0` to `8`, FM at 82.5 MHz, decimation 1, int16, 6 s each.
+
+| `gain=` | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|---|
+| IF level (dB) | -65.4 | -59.4 | -53.5 | -47.5 | -41.5 | -35.4 | -29.4 | -23.2 | -17.2 |
+
+6.0 dB per step. The server's default gain 10 gives -17.2 to -17.4 dB, the same as 8. After each run the server reported gain 10 to the next client.
+
+IQ_DIGITAL_GAIN (item 16), with the `probe` harness (raw settings, at the user's request), FM at 82.5 MHz, decimation 1, 2 s each. RMS level of the IQ samples:
+
+| Value | not sent | 0 | 1 | 2 | 4 | 6 | 8 | 10 | 12 | 16 | 20 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| int16 (dBFS) | -17.3 | -17.3 | -16.3 | -15.3 | -13.4 | -11.3 | -9.2 | -7.2 | -5.3 | -1.3 | -0.2 |
+
+About 1.0 dB per unit; at 20 the I and Q samples clip at full scale (peak magnitude 1.414). With value 10 against not sent: float -16.9 to -7.3 dBFS, int24 -17.3 to -7.3, uint8 -17.1 to -7.5.

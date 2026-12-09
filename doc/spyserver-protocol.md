@@ -74,7 +74,7 @@ AF streaming is defined in the header, but as far as I know SpyServer serves onl
 
 A session is a handshake, two server status messages, a series of settings, and then continuous data.
 
-1. The client connects to TCP port 5555 and sends `HELLO`.
+1. The client connects to TCP port 5555 and sends `HELLO`. Its body is the client's protocol version (uint32) followed by the client name. A 2.0.1922 server accepted a name without a NUL terminator.
 2. The server replies with `DEVICE_INFO`:
    - device type (Airspy One, Airspy HF+, RTL-SDR) and serial number
    - `MaximumSampleRate` and `MaximumBandwidth`
@@ -86,6 +86,8 @@ A session is a handshake, two server status messages, a series of settings, and 
    - current gain
    - device, IQ and FFT center frequencies
    - min/max allowed IQ and FFT center frequencies
+
+   A 2.0.1922 server sent a 40-byte body: these nine fields and a tenth field (value 1, meaning unknown). Reading the first 36 bytes is enough.
 4. The client sends `SET_SETTING` commands: streaming mode, IQ format, IQ decimation and IQ frequency, plus FFT parameters if it wants a server-side spectrum. It sends `STREAMING_ENABLED = 1` last.
 
    The server answers some of these settings with a `CLIENT_SYNC`. Seen on an Airspy HF+ server (protocol 2.0.1922, control not allowed) with the settings sent in the order above:
@@ -93,7 +95,7 @@ A session is a handshake, two server status messages, a series of settings, and 
    - one after IQ decimation, with the window of the new decimation;
    - none after IQ frequency, so no message confirms the IQ center.
 
-   All of them arrive before the first IQ message.
+   All of them arrive before the first IQ message. With control allowed, the first reply had the same window as the handshake `CLIENT_SYNC`, and again none followed IQ frequency, although the server retuned the device from 100 MHz to 810 kHz. After such a retune, the device center in the last `CLIENT_SYNC` is out of date.
 5. Data messages arrive continuously. A new `CLIENT_SYNC` arrives whenever another client retunes the hardware.
 
 ### Sample rate
@@ -115,7 +117,16 @@ The window depends on the client's decimation. On an Airspy HF+ server (`Maximum
 | 2 | 368750 | 476250 |
 | 3 | 184375 | 555625 |
 
-The handshake `CLIENT_SYNC`, sent before the client sets a decimation, gave plus or minus 635000 Hz, the limit of the formula. The window narrows as the IQ rate rises; at decimation 0 the IQ center is the device center. These are four measurements on one server; the source of the constant 635000 (for example `MaximumBandwidth` in `DEVICE_INFO`) was not checked.
+The constant 635000 is `MaximumBandwidth` / 2: that server's `DEVICE_INFO` reported `MaximumBandwidth` 1270000. With B = `MaximumBandwidth` / 2, the IQ band of a client has the half-width B x 2^-decimation, and the window keeps it inside the device band: H = B - B x 2^-decimation. The handshake `CLIENT_SYNC`, sent before the client sets a decimation, gave plus or minus B. The window narrows as the IQ rate rises; at decimation 0 the IQ center is the device center.
+
+With control allowed, the window is instead the whole device range, shortened at each end by the IQ half-width: at decimation 8 it was 2480 to 1699997520 Hz for a device range of 0 to 1700000000 Hz (B x 2^-8 = 2480.5 Hz). The handshake `CLIENT_SYNC` gave 635000 to 1699365000 Hz.
+
+### Gain values
+
+Measured on an Airspy HF+ server (FM at 82.5 MHz, decimation 1):
+
+- `GAIN` is an index from 0 to `MaximumGainIndex` (8; `GainStageCount` was 0). Each step changes the IQ level by 6.0 dB; index 8 gives the highest level. This matches the HF+ attenuator, with index n giving (8 - n) x 6 dB of attenuation. The server reported gain 10 in `CLIENT_SYNC`, above `MaximumGainIndex`, with the same level as index 8; whether 10 means AGC is not known. The server set gain 10 again for the next client.
+- `IQ_DIGITAL_GAIN` is per client and is about 1.0 dB per unit: 0 is the same as not sending it, 10 gives +10.1 dB, and 16 gives +16.0 dB. It applies to every IQ format (float, int24, int16 and uint8 each rose by 9.6 to 10.4 dB at 10). At 20 the int16 samples clip at full scale.
 
 ## FFT stream and security
 
