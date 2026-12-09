@@ -1,6 +1,6 @@
 # SpyServerSource design memo
 
-Date: 2026-12-08 (revised after the user's answers to the open questions; see section 10). Branch: dev-spyserver-client (implementation). Status: merged into `dev` on 2026-12-09 (merge commit `f0dbcbe`) and pushed to `origin`. Steps 1 to 7 of section 9 are committed (`4f49069`, `d7be01b`, `dab3455`, `51b35aa`, `b6db60c`, `c285280`, `1b5821e`, `939fcb4`); `02a3224` (2026-12-09) later edited CHANGES.md, and `a40579f` (2026-12-09) changed the default IQ format to int16 (section 2.5). Doc commit `822ab42` (2026-12-09) moved this memo and `doc/spyserver-protocol.md` from `work/` to `doc/`; servers are named server A, B and C instead of by address. `43187e2` (2026-12-09) checks the IQ center window at the first IQ message (section 3.4). Real-server test results are in section 11. Section 3.2 records where the TcpClient implementation differs from the sketch; section 9, steps 3 to 6, record the names in `SpyServerProtocol.h`, the deviations, the review fixes, and the test results.
+Date: 2026-12-08 (revised after the user's answers to the open questions; see section 10). Branch: dev-spyserver-client (implementation). Status: merged into `dev` on 2026-12-09 (merge commit `f0dbcbe`) and pushed to `origin`. Steps 1 to 7 of section 9 are committed (`4f49069`, `d7be01b`, `dab3455`, `51b35aa`, `b6db60c`, `c285280`, `1b5821e`, `939fcb4`); `02a3224` (2026-12-09) later edited CHANGES.md, and `a40579f` (2026-12-09) changed the default IQ format to int16 (section 2.5). Doc commit `822ab42` (2026-12-09) moved this memo and `doc/spyserver-protocol.md` from `work/` to `doc/`; servers are named server A, B and C instead of by address. `43187e2` (2026-12-09) checks the IQ center window at the first IQ message (section 3.4); `ab86d0b` (2026-12-09) limits the DC spike warning to RTL-SDR servers, takes `freq` as the device center with control, and starts receive-thread messages on a new line (section 9). Real-server test results are in section 11. Section 3.2 records where the TcpClient implementation differs from the sketch; section 9, steps 3 to 6, record the names in `SpyServerProtocol.h`, the deviations, the review fixes, and the test results.
 
 Baseline inputs: `doc/spyserver-protocol.md` (requirements baseline), `include/Source.h`, `include/AirspyHFSource.h`, `sfmbase/AirspyHFSource.cpp`, `sfmbase/RtlSdrSource.cpp`, `main.cpp`, `include/DataBuffer.h`, `include/ConfigParser.h`, `include/IfResampler.h`, `sfmbase/IfResampler.cpp`, `include/FourthConverterIQ.h`, `CMakeLists.txt`, `README.md`, `CONTRIBUTING.md`, `.claude/skills/architecture/SKILL.md`.
 
@@ -148,12 +148,13 @@ airspy-fmradion is GPL-3.0, and SDR++, spyserver_client and gr-osmosdr are GPL-3
 3. Meaning and range of `IQ_DIGITAL_GAIN`. Do not send it in v1 unless the user needs it (step 8 in section 9 is gated on this). **Measured 2026-12-09 (server D, HF+):** about 1.0 dB per unit, 0 the same as not sent, applied to every format, per client (no control needed); int16 clips at 20 on a -17 dBFS signal.
 4. Whether `DecimationStageCount` is an inclusive or exclusive upper bound for the decimation value. Default selection uses `n < DecimationStageCount`; an explicit `decimation=DecimationStageCount` is accepted only after the check. **Seen 2026-12-09 (server D):** for 1475000 Hz the server reports 9 stages; the client accepts 0 to 8, and `decimation=8` (5761 Hz) streams at the expected rate. Whether the server accepts 9 is untested.
 5. Whether the server answers a SET_SETTING (it appears to send a CLIENT_SYNC only when state changes). The design does not depend on an answer; the measured data rate check (section 3.4) detects a wrong rate. **Seen 2026-12-09 (server D, control off):** a CLIENT_SYNC after `STREAMING_MODE` or `IQ_FORMAT` and one after `IQ_DECIMATION`, none after `IQ_FREQUENCY`, all before the first IQ message (section 3.4).
-6. Whether the server closes idle connections between the handshake and `STREAMING_ENABLED`.
+6. Whether the server closes idle connections between the handshake and `STREAMING_ENABLED`. **Seen 2026-12-09 (server D, section 11):** idle gaps of 10 to 300 s after `configure()` were followed by normal streaming; after 600 s the server had closed the connection. So the server closes an idle connection after somewhere between 300 and 600 s.
 7. The IQ message body size the server uses (the design handles any size up to 1 MiB).
 8. Typical `MaximumSampleRate` per device type (section 5.6 uses assumed values).
 9. The scale of the int16, int24 and float IQ samples. Assumed: `v / 32768`, `v / 8388608`, and float full scale +-1.0. The float scale is the most important because float is the default for non-RTL-SDR servers. **Checked 2026-12-09:** int16 agrees with float (server C); int24 and uint8 also agree within 0.2 dB of IF level (server D).
 10. Whether every server version and device type accepts `IQ_FORMAT` float and int24, and what `ForcedIQFormat` values occur in practice. **Seen 2026-12-09 (server D, HF+):** float and int24 accepted; `force_8bit = 1` in `spyserver.config` gives `ForcedIQFormat` uint8.
-11. Whether setting `IQ_FREQUENCY` moves the device center when `CanControl` is true (see the "To test with a real server" list in section 8.3). **Seen 2026-12-09 (server D):** the server tuned from 100 MHz to 810 kHz, but no CLIENT_SYNC followed, so the new device center was not reported.
+11. Whether setting `IQ_FREQUENCY` moves the device center when `CanControl` is true (see the "To test with a real server" list in section 8.3). **Seen 2026-12-09 (server D):** the server tuned from 100 MHz to 810 kHz, but no CLIENT_SYNC followed, so the new device center was not reported. **Answered 2026-12-09 (server D, HF+, section 11):** yes; the device center becomes exactly the IQ center (`freq`), reported only in a CLIENT_SYNC that another client's connection triggers. When the controlling client leaves, the device center returns to the server's own (100 MHz).
+12. Multiple clients. **Seen 2026-12-09 (server D, section 11):** control is granted only while one client is connected. A second client gets `CanControl` 0 with the window around the first client's device center, and the first client gets a CLIENT_SYNC with `CanControl` 0 (window: its device center alone); when the second leaves or is refused, the first gets `CanControl` 1 again, and when the first leaves, the second gets `CanControl` 1. So two clients never both control the device, and the resend limit of section 3.4 (mid-stream, item 3) cannot be reached on this server.
 
 ## 3. Class design
 
@@ -391,15 +392,15 @@ Reblocking: each message is converted straight into `m_pending` (reserve `m_bloc
 `CLIENT_SYNC` before the first IQ message (`43187e2`, 2026-12-09): the server answers the settings of state 5 with CLIENT_SYNC messages that describe intermediate states (section 2.7, item 5): the window of decimation 0 is the device center alone, and the IQ center is the one before `IQ_FREQUENCY`. Evaluating them as mid-stream changes gave a false "outside the server's IQ center range" warning with control off, and a needless `IQ_FREQUENCY` resend with control on. `handle_client_sync()` now only records them. At the first IQ message, `settle()` checks the last one once:
 
 1. With `CanControl` 0: a `freq` outside its window ends the stream with an error that names the window, the IQ rate and the device center; a `freq` inside it prints `SpyServer: control not allowed: device center ... Hz; freq can be ... to ... Hz at ... Hz`. A zero maximum means no window, as in `check_frequency()`.
-2. With `CanControl` 1 the window is not checked: the server moves the device to follow `IQ_FREQUENCY`. `43187e2` assumed that a CLIENT_SYNC for such a move arrives before the first IQ message. Server D sent none when it retuned from 100 MHz to 810 kHz (section 11), so with control the device center in `prev` can be out of date. Since the follow-up to `43187e2` (section 9), item 4 therefore applies only without control.
+2. With `CanControl` 1 the window is not checked: the server moves the device to follow `IQ_FREQUENCY`. `43187e2` assumed that a CLIENT_SYNC for such a move arrives before the first IQ message. Server D sent none when it retuned from 100 MHz to 810 kHz (section 11), so with control the device center in `prev` can be out of date. The follow-up to `43187e2` (section 9) therefore skipped item 4 with control. Since `ab86d0b`, `settle()` takes `freq` also as the device center with control, because server D tuned the device center to exactly `IQ_FREQUENCY` (section 11, item 10 test).
 3. The requested frequency becomes the IQ center of the baseline for later CLIENT_SYNC messages, since none follows `IQ_FREQUENCY`; `get_frequency()` keeps the requested value.
-4. The DC spike check runs once, only with `CanControl` 0 (user decision, 2026-12-09). With control there is no DC spike warning at startup; the mid-stream path warns if a later CLIENT_SYNC reports a device center near the IQ center.
+4. The DC spike check runs once, with and without control (`ab86d0b`, user decision, 2026-12-09; from the follow-up to `43187e2` until then, only with `CanControl` 0). It warns only for RTL-SDR and unknown device types (section 4). With control the device center is taken as `freq`, so on an RTL-SDR server the warning appears at startup; a later CLIENT_SYNC that confirms the centers is no change.
 
 `CLIENT_SYNC` mid-stream (`handle_client_sync`, after the first IQ message):
 
 1. Parse and store under `m_sync_mutex`.
 2. Print a one-line notice to stderr when `DeviceCenterFrequency`, `IQCenterFrequency` or `CanControl` changed.
-3. If `IQCenterFrequency != m_iq_frequency` and the requested frequency lies in the new `[MinimumIQCenterFrequency, MaximumIQCenterFrequency]`, send `IQ_FREQUENCY` again with the requested value (from the receive thread, through the mutex-protected `write_all`).
+3. If `IQCenterFrequency != m_iq_frequency` and the requested frequency lies in the new `[MinimumIQCenterFrequency, MaximumIQCenterFrequency]`, send `IQ_FREQUENCY` again with the requested value (from the receive thread, through the mutex-protected `write_all`), at most 3 times in a row, then warn. Never observed: server D gives control to one client only, so another client cannot move the IQ center of a client with control (section 2.7, item 12).
 4. If the requested frequency is outside the new window: print a warning, update `m_iq_frequency` to `IQCenterFrequency`, and keep streaming. The audio will be mistuned, so the warning is the only feedback. Do not abort (a second client retuning the device must not kill a running session).
 5. Never change gain or decimation here.
 
@@ -457,11 +458,11 @@ Behavior rules:
 
 - **Frequency mapping.** `freq` maps directly to `IQ_FREQUENCY`. `m_confFreq = freq`. `get_frequency()` returns the requested frequency until a CLIENT_SYNC after the first IQ message reports another IQ center (section 3.4; before `43187e2`, any CLIENT_SYNC after the settings). No Fs/4 offset: the server's per-client DDC centers the IQ stream on `IQ_FREQUENCY` (for contrast, `AirspyHFSource.cpp:206-217` shifts the tuner by Fs/4 and `main.cpp:1204-1210` shifts back).
 - **Frequency validation.** Reject `freq` outside `[MinimumIQCenterFrequency, MaximumIQCenterFrequency]` from CLIENT_SYNC, and outside `[MinimumFrequency, MaximumFrequency]` from DEVICE_INFO when those are nonzero. The error message states both limits. The check runs before any setting is sent. The handshake window describes the server before this client's settings; with `CanControl` 0, `settle()` checks again at the first IQ message against the window of the chosen decimation (section 3.4). On server D the handshake window was the widest one (section 11), so the first check does not reject a frequency that the second accepts.
-- **`CanControl` true.** The client may set gain and, through `IQ_FREQUENCY`, move the hardware. Whether `IQ_FREQUENCY` also moves the hardware center is server behavior, to be tested with a real server (section 8.3).
+- **`CanControl` true.** The client may set gain and, through `IQ_FREQUENCY`, move the hardware. Whether `IQ_FREQUENCY` also moves the hardware center is server behavior, to be tested with a real server (section 8.3). **Seen 2026-12-09 (server D, HF+):** it does; the device center becomes `freq` exactly.
 - **`CanControl` false.** `freq` is still sent, inside the window. `gain=` is not sent; print `WARNING: server does not allow gain control; gain ignored` once. A frequency outside the window is a hard error with the allowed range.
 - **`MinimumIQDecimation` and the target rate.** The decimation `n` must satisfy `n >= MinimumIQDecimation`. An explicit `srate` or `decimation` that violates it is an error that prints the minimum allowed stage and the resulting maximum rate. A low IQ rate is not an error. Without `srate=` or `decimation=`, the automatic choice never picks a rate below the target when a stage at or above it exists, and when the server's limits leave no such stage it uses the highest allowed rate with a warning. An explicit `srate=` or `decimation=` has priority over the automatic choice: it is accepted when it is a valid stage, also below the target, with a warning. In both cases `IfResampler` upsamples (section 5.5).
 - **`ForcedIQFormat`.** If nonzero it overrides `format` (warning printed when an explicit `format=` differs). The IQ_FORMAT setting is then sent with the forced value. See section 2.5.
-- **DC spike warning.** The server-side DDC of a zero-IF device leaves the hardware DC spike at `DeviceCenterFrequency - IQCenterFrequency` from baseband. When `abs(DeviceCenterFrequency - IQCenterFrequency)` is below 5 kHz print a warning that the spike falls inside the audio passband. Fine tuning is not available in `main.cpp` (main.cpp:1198-1200 comment).
+- **DC spike warning.** The server-side DDC of a zero-IF device leaves the hardware DC spike at `DeviceCenterFrequency - IQCenterFrequency` from baseband. When `abs(DeviceCenterFrequency - IQCenterFrequency)` is below 5 kHz print a warning that the spike falls inside the audio passband. Fine tuning is not available in `main.cpp` (main.cpp:1198-1200 comment). Since `ab86d0b` the warning is printed only for RTL-SDR servers and unknown device types: Airspy R2 and Mini sample a real IF, and the HF+ uses a low IF at 650000 Hz and below, while at higher rates libairspyhf removes the DC offset and shifts the IF by 5 kHz.
 
 ## 5. Sample rate integration
 
@@ -753,18 +754,18 @@ Build with `-fsanitize=address,undefined` and `-fsanitize=thread` in a scratch b
 1. Airspy HF+ server: FM broadcast at the default stage (384 kHz, float); compare audio with a direct `-t airspyhf` run at the same frequency (level, stereo lock, ppm display). **Done 2026-12-09 (server D at 384000 Hz float against a local HF+, FM 82.5 MHz, section 11):** audio within 0.2 dB, stereo locked in both, ppm -0.61 against -0.34 (separate clocks).
 2. Airspy R2/Mini server: FM at the default stage; check CPU and network rate (about 40 Mbit/s at 625 kHz with float, 20 Mbit/s with `format=int16`).
 3. RTL-SDR server: FM and AM; check the real `MaximumSampleRate` and `DecimationStageCount`; check that `auto` selects uint8.
-4. Server with `allow_control` off: confirm `CanControl=0` handling; two simultaneous clients with different frequencies in the window. **Done 2026-12-09 for one client (server D, section 11)**; two clients still to test.
+4. Server with `allow_control` off: confirm `CanControl=0` handling; two simultaneous clients with different frequencies in the window. **Done 2026-12-09 for one client (server D, section 11)**; two clients done 2026-12-09 (server D, section 11): control goes to one client only, so the resend limit was not reached.
 5. WiFi and a remote host: observe sequence gaps and the exit summary; repeat with `format=int16` and `uint8`.
 6. Capture the first exchange with a packet capture to confirm body sizes 48 and 36, and the HELLO name termination. **Done 2026-12-09 (server D, through a `socat` relay):** DEVICE_INFO 48 bytes, CLIENT_SYNC 40 bytes, HELLO name without NUL accepted (section 11).
 7. Measure the received sample rate against the expected rate (the 5 percent check) to confirm the decimation semantics, including whether `decimation = DecimationStageCount` is accepted. **Done 2026-12-09 for stages 0 to 8 (server D, section 11)**; `decimation = DecimationStageCount` is refused by the client and untested on the server.
 
 **To test with a real server** (decided to defer to real hardware; these items have no answer in the protocol header):
 
-- Retuning: when `CanControl` is true, does setting `IQ_FREQUENCY` also move the device center (`DeviceCenterFrequency` in the next CLIENT_SYNC)? The result decides whether the DC spike warning (section 4) needs a more active remedy.
+- Retuning: when `CanControl` is true, does setting `IQ_FREQUENCY` also move the device center (`DeviceCenterFrequency` in the next CLIENT_SYNC)? The result decides whether the DC spike warning (section 4) needs a more active remedy. **Answered 2026-12-09 (server D):** yes, to `freq` exactly, without a CLIENT_SYNC (section 11); the startup DC spike check takes it into account since `ab86d0b`.
 - Whether `decimation = DecimationStageCount` is valid (section 2.7, item 4).
 - The `GAIN` value semantics and the `IQ_DIGITAL_GAIN` semantics (section 2.7, items 2 and 3). **Measured 2026-12-09 (server D).**
 - The scale of int16, int24 and float samples, and whether all server versions accept float and int24 for each device type (items 9 and 10).
-- Whether the server drops idle connections between `configure()` and `start()` (item 6).
+- Whether the server drops idle connections between `configure()` and `start()` (item 6). **Seen 2026-12-09 (server D):** not within 300 s; closed by 600 s (section 11). airspy-fmradion starts streaming milliseconds after `configure()`, so this does not affect it.
 - Whether the HELLO name needs a NUL terminator (item 1). **Not needed (server D).**
 
 ## 9. Implementation plan (commit-sized steps)
@@ -835,6 +836,7 @@ Commit messages follow CONTRIBUTING.md ("Target: action", short first line). Eac
      - cpp-expert review: no bug. Applied: the DC spike check in `settle()` also with control on (reverted by the next follow-up); the error text matched to `check_frequency()`. Not applied: a suspected stale IQ center in later CLIENT_SYNC messages (the stale centers came before `IQ_FREQUENCY` was processed; the two-client tests will show any such case). Accepted: the failure at the first IQ message is fatal, unlike the mid-stream warning, because the server cannot follow the request.
      - Real server: section 11, server D, retest with the fix.
    - **Follow-up, 2026-12-09: no DC spike check at startup with control.** Server D retuned from 100 MHz to 810 kHz with control and sent no CLIENT_SYNC (section 11, "first exchange and gain values"), so the device center that `settle()` used could be out of date. At the user's decision, `settle()` runs `warn_dc_spike()` only with `CanControl` 0; the comments in `settle()` and its declaration say why, and the CHANGES.md entry of `43187e2` says "when the server does not allow control". The streamtest case for control on with `freq` at the device center now expects no warning. srctest 83 and streamtest 51 checks pass under ASan/UBSan and TSan. cpp-expert review: no bug; applied its fix to the declaration comment.
+   - **Follow-up, 2026-12-09: DC spike warning for RTL-SDR only; receive-thread messages on a new line (`ab86d0b`).** User decision after the item 9 and 10 tests (section 11): `warn_dc_spike()` also skips Airspy HF+ servers; with control, `settle()` sets the device center of `prev` to `freq` and checks the DC spike, so an RTL-SDR server with control gets the warning at startup. New `Source::set_status_line(bool)` (`m_status_line`, set by `main.cpp` with `!quietmode` before `start()`); `SpyServerSource::print_line()` starts every message of the receive thread (`handle_iq`, `handle_client_sync`, `settle`, `warn_dc_spike`) with a newline when a status line is printed, so the messages no longer end up after the `\r` status line. README.md DC spike note and a CHANGES.md entry. Tests: streamtest 56 checks (5 new: HF+ no warning without control, RTL-SDR warning without control, the leading newline with and without a status line, RTL-SDR with control: one warning at startup and none for a confirming CLIENT_SYNC), srctest 83; all pass under ASan/UBSan and TSan. Real server: server D, two clients, no DC spike warning, mid-stream lines on their own lines. cpp-expert review: no bug. Not covered: the `--realtime` messages that the shared `RealtimeThread` code prints from the receive thread.
 8. **`SpyServerSource: add dgain option`** (deferred; not part of version 1. Do it only after the verification in section 2.7, item 3.)
 
 Step 6 is the first commit that makes the feature usable; steps 2 to 5 add code that the executable does not call until then, which keeps each commit small and reviewable.
@@ -844,7 +846,7 @@ Step 6 is the first commit that makes the feature usable; steps 2 to 5 add code 
 ### Decided (2026-12-08)
 
 1. **Fake server:** kept out of the repository, in a scratch directory (section 8.1).
-2. **Retuning behavior:** whether `IQ_FREQUENCY` moves the device center when `CanControl` is true is tested later with a real server (section 8.3, "To test with a real server").
+2. **Retuning behavior:** whether `IQ_FREQUENCY` moves the device center when `CanControl` is true is tested later with a real server (section 8.3, "To test with a real server"). **Tested 2026-12-09 (server D):** it moves to `freq` exactly (section 11).
 3. **IQ format:** `format=auto|float|int24|int16|uint8`, default `auto`; preference float, int24, int16, uint8; `ForcedIQFormat` first, then uint8 for RTL-SDR, then float (section 2.5). **Revised 2026-12-09 (user, `a40579f`):** `format=` first, default int16, RTL-SDR uint8 unchanged, `ForcedIQFormat` still wins.
 4. **Low rates:** no refusal. The automatic choice is the largest stage at or above the target within the server limits. If none exists, the highest allowed rate is used with a warning, and `IfResampler` upsamples. An explicit rate below the target is also accepted with a warning (item 5). The 64x limit in main.cpp stays a hard limit (section 5.5).
 5. **Override:** the explicit `srate=` or `decimation=` key is the override. When neither is given (the default), the automatic choice applies. An explicit key has priority over the automatic choice and is always accepted when it is a valid stage, with a warning if its rate is below the target; an invalid stage is a `configure()` error that lists the valid rates. There is no `force` key. (Decided by the user, replacing the earlier interpretation of answers 4 and 5.)
@@ -855,7 +857,7 @@ Step 6 is the first commit that makes the feature usable; steps 2 to 5 add code 
 
 ### Open items
 
-- Resolved 2026-12-09: with control, `settle()` no longer runs the DC spike check (section 9, follow-up after `43187e2`). With control, the client still cannot see the device center after a retune until a CLIENT_SYNC arrives.
+- Resolved 2026-12-09: with control, `settle()` no longer runs the DC spike check (section 9, follow-up after `43187e2`). With control, the client still cannot see the device center after a retune until a CLIENT_SYNC arrives. Superseded by `ab86d0b`: with control, the device center is taken as `freq` (section 9).
 - The protocol items still marked "to verify" in section 2.7 and the remaining tests in section 8.3 need a real server.
 
 ### Future items
@@ -1120,3 +1122,70 @@ Observations:
 - The ppm values differ because the two HF+ units have separate clocks; each was stable within 0.015 ppm. The SpyServer value settled in about 0.5 s (-0.162 at block 40, -0.281 at block 60).
 - The server sends the 2048-sample blocks (5.3 ms) in pairs about every 10.7 ms, so the summary counted 2794 push gaps over 1.5 times the block period. The queue maximum was 7 blocks and nothing was dropped.
 - The direct run's exit status was 19 in this parallel run, not the 124 that `timeout` returns; its log ended normally ("airspy-fmradion terminated"). Two direct reruns (foreground and background, 8 s) returned 124. Not reproduced; `main.cpp` returns only 0 or 1, so the 19 probably came from the shell's `wait` on the two background jobs.
+
+### 2026-12-09: server D: device center with control (item 10)
+
+The user asked for this test (remaining-test item 10). Server D: HF+ at 384000 Hz (7 stages), control allowed, `MaximumBandwidth` 330000 (so the window constant B is 165000 at this rate; the handshake window was 165000 to 1699835000 Hz). Binary: `build/` at `38c4c9d`. airspy-fmradion connected through local `socat -r -R` relays that saved the raw bytes of both directions; a shell script decoded the messages. FM, `srate=384000`, `format=int16`; the server sent int16 IQ messages of 15360 bytes (3840 samples, 10 ms).
+
+| Run | Result |
+|---|---|
+| `freq=100000000`, 8 s | Device and IQ center 100 MHz at the handshake; no CLIENT_SYNC after the settings beyond the usual one; no DC spike warning (as intended since `38c4c9d`). |
+| A: `freq=82500000`, 12 s, one client | CLIENT_SYNC only before the first IQ message (device center 100 MHz); none after the retune; no warning. |
+| B: `freq=82500000`, 15 s; at 5 s a second client (`srate=list`) | The server refused the second client (closed before DEVICE_INFO; the server then allowed one client). At that moment the first client got a CLIENT_SYNC with device center 82500000, IQ center 82500000, `CanControl` 1, and printed the mid-stream DC spike warning (0 Hz). |
+| Handshake after B | Device center 100 MHz again: the server returns to its own center when the controlling client leaves. |
+
+Observations:
+
+- With control, the server tunes the device center to `IQ_FREQUENCY` exactly, and reports it only in a CLIENT_SYNC that some other event triggers. Both clients sent only the six usual settings; no `IQ_FREQUENCY` resend.
+- This led to `ab86d0b` (section 9): the startup DC spike check takes `freq` as the device center with control, and the warning is limited to RTL-SDR servers.
+- `-R -` (raw output to stdout) failed with "embedding not supported" when stdout was a file shared with stderr: libsndfile refuses a descriptor whose offset is not 0. Not a SpyServer problem; `>> file` would fail the same way.
+- The exit status 19 of the item 4 run came from the shell: a client run in a subshell recorded 124, while `wait` on a background job in zsh reported 19 in another run.
+
+### 2026-12-09: server D: two clients (item 9)
+
+The user asked for this test (remaining-test item 9) after setting the server's maximum number of clients to 5. Same server, binary and relays as for item 10.
+
+Run 1: client A FM 82.5 MHz for 25 s; client B FM 80.0 MHz at 5 s.
+
+- B's handshake: `CanControl` 0, window 82335000 to 82665000 Hz (A's device center +-165000). B stopped at configure time: `freq=80000000 is outside the server's IQ center frequency range 82335000 to 82665000 Hz`, exit status 1.
+- A got a CLIENT_SYNC with `CanControl` 0 and the window 82500000 to 82500000 Hz when B connected, and one with `CanControl` 1 when B left; streaming continued, 0 dropped blocks.
+
+Run 2: A FM 82.5 MHz for 20 s; B NBFM 82.6 MHz, `decimation=2` (96000 Hz), from 5 s to 30 s.
+
+- While both were connected, neither had control: A got `CanControl` 0 (window 82.5 MHz alone) and kept streaming at 82.5 MHz.
+- B printed `control not allowed: device center 82500000 Hz; freq can be 82376250 to 82623750 Hz at 96000 Hz` (half-width 165000 - 41250 = 123750, as the window formula gives) and streamed at 82.6 MHz with no DC spike warning (100 kHz from the device center).
+- When A left at 20.7 s, B got `CanControl` 1 and the full window; the device center stayed at 82.5 MHz. B's IQ center already equaled its `freq`, so it sent no `IQ_FREQUENCY`.
+- 0 dropped blocks in both clients; A's queue maximum was 9 blocks.
+
+Observations:
+
+- Control goes to one client only, so two clients never both control the device, and the resend limit with the "another client keeps changing the frequency" warning was not reached. It may be unreachable with this server version; the code stays.
+- A's mid-stream DC spike warning in the item 10 test and in these runs came from the CLIENT_SYNC that B's connection triggered. Since `ab86d0b` it is not printed for HF+ servers.
+- Mid-stream messages were appended to the `\r` status line in `-v` mode. Fixed in `ab86d0b`. Rechecked with the scratch build of `ab86d0b` (run 2 repeated): no DC spike warning, and each mid-stream line on its own line; the `settle()` line at the first IQ message is preceded by an empty line, since no status line exists yet.
+
+### 2026-12-09: server D: server stopped during reception (item 12)
+
+The user asked for this test (remaining-test item 12) and stopped the server during reception. Server D: HF+ at 384000 Hz, control allowed. Binary: `build/` at `ab86d0b`. FM 82.5 MHz, `srate=384000`, `format=int16`, `-v -W`, under a 300 s `timeout` as a guard against a hang.
+
+| How the server stopped | Audio before the stop | Error | Exit after the data stopped | Exit status |
+|---|---|---|---|---|
+| Suspended (process paused; the TCP connection stays open) | 13.5 s | `ERROR: source: SpyServer: no data from the server for 5000 ms` | 5 s (the receive timeout) | 1 |
+| Killed (the connection closes) | 8.2 s | `ERROR: source: SpyServer: connection closed by the server` | at once (within the 1 s resolution of the timestamps) | 1 |
+
+In both runs stereo was locked, nothing was dropped before the stop (0 dropped blocks, 0 dropped samples), the exit summary was printed, and the WAV file was closed normally (its length matches the decode block count). No hang. An unplugged network cable is expected to behave like the suspended server (no data until the timeout); it was not tested.
+
+### 2026-12-09: server D: idle connection before streaming (item 14)
+
+The user asked for this test (remaining-test item 14). In airspy-fmradion the gap between `configure()` and `start()` lasts milliseconds, so a scratch harness, `idletest` (`work/spyserver-harness/idletest.cpp`, untracked, ASan/UBSan, linked with the `ab86d0b` sources), drives `SpyServerSource` directly: `configure()` with FM 82.5 MHz, `srate=384000`, `format=int16`; then no socket read for IDLE seconds; then `start()` and 3 s of streaming. Server D: HF+ at 384000 Hz, control allowed, no other client. The runs ran one after another.
+
+| Idle | Result | First block after `start()` | Samples in 3 s | Dropped | Error |
+|---|---|---|---|---|---|
+| 2 s (check of the harness, 2 s stream) | streamed | 0.07 s | 741376 in 2.01 s | 0 | none |
+| 10 s | streamed | 0.07 s | 1126400 | 0 | none |
+| 30 s | streamed | 0.08 s | 1126400 | 0 | none |
+| 60 s | streamed | 0.07 s | 1126400 | 0 | none |
+| 120 s | streamed | 0.18 s | 1083392 | 0 | none |
+| 300 s | streamed | 0.08 s | 1126400 | 0 | none |
+| 600 s | stream ended at once | none | 0 | 0 | `SpyServer: connection closed by the server` |
+
+The sample counts are 360 to 375 kHz over the 3 s window because the window includes the delay to the first block; the rate itself is 384000 Hz. Server D keeps a connection left idle for at least 300 s after the settings and streams normally once `STREAMING_ENABLED` arrives; by 600 s it had closed the connection. With 600 s, `start()` succeeded (sending `STREAMING_ENABLED` to a closed connection does not fail at once), and the first read found the connection closed: the source reported `connection closed by the server` 0.01 s after `start()`, with no hang. The exact closing time between 300 and 600 s was not measured (a `socat` relay that logs the close would show it). airspy-fmradion calls `start()` milliseconds after `configure()`, so this limit does not affect it.
