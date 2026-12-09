@@ -153,7 +153,9 @@ private:
   std::size_t m_block_length = 0;
   int m_receive_buffer = 0; // granted SO_RCVBUF in bytes; 0 if unknown
   std::chrono::milliseconds m_timeout{5000};
-  bool m_format_auto = false; // the format came from the automatic rule
+  // The format came from format= on the command line, and the server does
+  // not force a format.
+  bool m_format_given = false;
 
   // Receive thread state. m_state_mutex guards m_sync (written by the
   // thread during streaming) and m_thread_error from start() on.

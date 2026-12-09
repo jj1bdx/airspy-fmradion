@@ -233,7 +233,7 @@ static void usage() {
       "                    (384k for FM, 48k for the other modes)\n"
       "  decimation=<int>  Decimation stage, instead of srate\n"
       "  format=<string>   IQ format: auto, float, int24, int16, uint8\n"
-      "                    (default auto: float, or uint8 for RTL-SDR)\n"
+      "                    (default auto: int16, or uint8 for RTL-SDR)\n"
       "  gain=<int>        Gain index; sent only if the server allows "
       "control\n"
       "  blklen=<int>      Block length in samples (1024 to 65536)\n"

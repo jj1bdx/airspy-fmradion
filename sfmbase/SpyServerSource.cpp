@@ -580,9 +580,10 @@ bool SpyServerSource::choose_format(const Settings &s) {
     // The RTL-SDR ADC has 8 bits; a wider format adds no information.
     m_format = static_cast<std::uint32_t>(StreamFormat::Uint8);
   } else {
-    m_format = static_cast<std::uint32_t>(StreamFormat::Float);
+    // int16 needs half the network rate of float.
+    m_format = static_cast<std::uint32_t>(StreamFormat::Int16);
   }
-  m_format_auto = (forced == 0 && !s.format_given);
+  m_format_given = (forced == 0 && s.format_given);
   return true;
 }
 
@@ -749,10 +750,12 @@ void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
       switch (r) {
       case TcpClient::Result::Timeout: {
         std::string hint;
-        if (m_iq_messages.load() == 0 && m_format_auto &&
-            m_format == static_cast<std::uint32_t>(StreamFormat::Float)) {
-          hint = "; if the server does not send float IQ data, try "
-                 "format=int24, format=int16 or format=uint8";
+        if (m_iq_messages.load() == 0 && m_format_given &&
+            (m_format == static_cast<std::uint32_t>(StreamFormat::Float) ||
+             m_format == static_cast<std::uint32_t>(StreamFormat::Int24))) {
+          hint = fmt::format("; if the server does not send {} IQ data, "
+                             "try format=int16 or format=uint8",
+                             spyserver::stream_format_name(m_format));
         }
         fail(fmt::format("SpyServer: no data from the server for {} ms{}",
                          m_timeout.count(), hint));

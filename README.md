@@ -262,14 +262,14 @@ USB DAC, against an analog FM radio receiving the same broadcast (macOS
 * `freq=<int>` Frequency of the radio station in Hz (default 100M: `100000000`). It must be inside the I/Q center frequency range that the server reports.
 * `srate=<int>` I/Q sample rate in Hz. It must be one of the rates the server offers: its maximum rate divided by a power of two. `list` lists the valid rates and exits. Default: the lowest offered rate at or above the demodulator rate (384 kHz for FM, 48 kHz for the other modes). If the server offers no such rate, the highest allowed rate is used with a warning. A rate below the demodulator rate is accepted with a warning; FM stereo and RDS quality degrade below 384 kHz.
 * `decimation=<int>` Decimation stage, instead of `srate` (the rate is the maximum rate divided by 2 to the power of this value)
-* `format=<string>` I/Q sample format: `auto`, `float`, `int24`, `int16`, or `uint8` (default `auto`: the format the server forces, if any; otherwise `uint8` for RTL-SDR and `float` for the others)
+* `format=<string>` I/Q sample format: `auto`, `float`, `int24`, `int16`, or `uint8` (default `auto`: the format the server forces, if any; otherwise `uint8` for RTL-SDR and `int16` for the others). A format given here is requested unless the server forces another one.
 * `gain=<int>` Gain index, from 0 to the maximum index of the device. Sent only if the server allows control; otherwise ignored with a warning. Not sent if not given.
 * `blklen=<int>` Block length in samples, from 1024 to 65536 (default: the largest power of two not above 1/100 of the I/Q rate, within that range; 5 to 10 milliseconds of data at FM rates)
 * `timeout=<int>` Timeout in milliseconds for the connection, the handshake, and receiving data (default `5000`)
 
 Notes:
 
-* **Bandwidth.** The I/Q stream needs a network link that carries the rate of the table below. With `format=auto`, an Airspy server streams `float`, which needs a wired network. On Wi-Fi or a slow link, use `format=int16` or `format=uint8`. Lost data shows as sequence gaps (`SpyServer: IQ messages lost`) and as `SDR dropped samples` in the exit summary. The dynamic range of `uint8` is about 48 dB; it is adequate for NBFM, for AM, and for RTL-SDR servers.
+* **Bandwidth.** The I/Q stream needs a network link that carries the rate of the table below. With `format=auto`, an Airspy server streams `int16`. `format=float` doubles that rate and needs a wired network. On Wi-Fi or a slow link where `int16` loses data, use `format=uint8`. Lost data shows as sequence gaps (`SpyServer: IQ messages lost`) and as `SDR dropped samples` in the exit summary. The dynamic range of `uint8` is about 48 dB; it is adequate for NBFM, for AM, and for RTL-SDR servers.
 * **Control.** If the server does not allow control, airspy-fmradion cannot change the gain, and the frequency must be inside the range around the device center frequency set by the server or by another client. If the server allows control and another client moves the frequency during reception, airspy-fmradion requests its own frequency again, up to 3 times in a row, and then warns and continues.
 * **DC spike.** For an Airspy HF+ or an RTL-SDR server, a warning is printed when the device center frequency is within 5 kHz of the received frequency, because the device's DC spike is then inside the audio passband.
 * **Errors.** If the server closes the connection or sends no data for `timeout` milliseconds, airspy-fmradion prints the reason and exits with status 1. It does not reconnect.
@@ -284,7 +284,7 @@ Bandwidth of the I/Q stream, without the message headers and the TCP/IP overhead
 | `int24` | 6 | 19.2 Mbit/s | 30.0 Mbit/s | 35.4 Mbit/s |
 | `float` | 8 | 25.6 Mbit/s | 40.0 Mbit/s | 47.2 Mbit/s |
 
-For AM and the other 48 kHz modes the rates are much lower; for example, an Airspy HF+ server at 92.1875 kHz (1.475 MHz / 16) needs 5.9 Mbit/s in `float`.
+For AM and the other 48 kHz modes the rates are much lower; for example, an Airspy HF+ server at 92.1875 kHz (1.475 MHz / 16) needs 2.95 Mbit/s in `int16` and 5.9 Mbit/s in `float`.
 
 Example:
 
