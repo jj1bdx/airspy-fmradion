@@ -61,10 +61,14 @@ public:
   /// CLIENT_SYNC during streaming.
   virtual std::uint32_t get_frequency() const override;
 
-  /// Return true: the server's DDC centers the IQ stream on the requested
-  /// frequency, so main() must not apply the Fs/4 shift used for zero-IF
-  /// devices. ("Low IF" here means "no Fs/4 shift needed".)
-  virtual bool is_low_if() const override { return true; }
+  /// Return false when main() must apply the Fs/4 shift ("low IF" here
+  /// means "no Fs/4 shift needed"). On a zero-IF server (an RTL-SDR, or a
+  /// base rate of 768000 Hz or higher except Airspy R2/Mini) the device's
+  /// DC spike is at the device center, which follows IQ_FREQUENCY. The
+  /// source then requests freq - Fs/4, with Fs the IQ rate, so that the
+  /// station arrives at +Fs/4 and the spike is moved away by main(). Valid
+  /// after configure(); ifshift= overrides the rule.
+  virtual bool is_low_if() const override { return !m_fs4_shift; }
 
   virtual void print_specific_parms() const override;
 
@@ -84,6 +88,9 @@ public:
   static void get_device_names(std::vector<std::string> &devices);
 
 private:
+  /// The ifshift= key: Auto follows the zero-IF rule (see is_low_if()).
+  enum class IfShift { Auto, On, Off };
+
   /// Values parsed from the configuration string.
   struct Settings {
     std::string host = "127.0.0.1";
@@ -101,6 +108,7 @@ private:
     bool blklen_given = false;
     std::size_t blklen = 0;
     std::chrono::milliseconds timeout{5000};
+    IfShift ifshift = IfShift::Auto;
   };
 
   bool parse_configuration(const std::string &text, Settings &s);
@@ -111,7 +119,15 @@ private:
   bool validate_device_info();
   bool choose_decimation(const Settings &s);
   bool choose_format(const Settings &s);
+  /// Set m_confFreq and m_iq_request (freq, or freq - Fs/4 with the shift).
+  bool choose_iq_center(const Settings &s);
   bool check_frequency(std::uint32_t frequency);
+  /// True for a zero-IF server: an RTL-SDR, or a base rate of 768000 Hz or
+  /// higher except Airspy R2/Mini (which sample a real IF).
+  bool zero_if_server() const;
+  /// "freq=F", or "freq=F - Fs/4 = C" with the Fs/4 shift, for messages
+  /// about the requested IQ center; callers append " Hz".
+  std::string request_text() const;
   bool send_setting(spyserver::Setting setting, std::uint32_t value,
                     std::chrono::milliseconds timeout);
   // Receive thread.
@@ -124,15 +140,16 @@ private:
   /// Before settle(), only record it.
   void handle_client_sync(const spyserver::ClientSync &sync,
                           const spyserver::ClientSync &prev);
-  /// At the first IQ message: when control is not allowed, check freq
-  /// against the window of the last CLIENT_SYNC (prev). Take freq as the
-  /// IQ center in prev and, with control, also as the device center: the
-  /// server retunes the device to freq without a CLIENT_SYNC. Then check
-  /// the DC spike. Returns false after a failure (passed to fail()).
+  /// At the first IQ message: when control is not allowed, check the
+  /// requested IQ center (m_iq_request) against the window of the last
+  /// CLIENT_SYNC (prev). Take it as the IQ center in prev and, with
+  /// control, also as the device center: the server retunes the device to
+  /// it without a CLIENT_SYNC. Then check the DC spike. Returns false after
+  /// a failure (passed to fail()).
   bool settle(spyserver::ClientSync &prev);
-  /// Print a warning when the DC spike of the device falls near the IQ
-  /// center, that is, inside the audio passband. Airspy devices (R2,
-  /// Mini, HF+) are skipped.
+  /// Print a warning when the DC spike of the device (at the device
+  /// center) falls near the station frequency, that is, inside the audio
+  /// passband. Low-IF servers (see zero_if_server()) are skipped.
   void warn_dc_spike(const spyserver::ClientSync &sync) const;
   /// Print a message from the receive thread to stderr as one line; with
   /// a status line (set_status_line()), start a new line first.
@@ -167,6 +184,18 @@ private:
   // The format came from format= on the command line, and the server does
   // not force a format.
   bool m_format_given = false;
+  // Set by configure(): the zero-IF rule, the Fs/4 shift (is_low_if()), the
+  // shift in Hz (Fs/4, or 0) and the IQ center sent in IQ_FREQUENCY.
+  // Read-only once the receive thread runs.
+  bool m_zero_if = false;
+  bool m_fs4_shift = false;
+  std::uint32_t m_shift_hz = 0;
+  std::uint32_t m_iq_request = 0;
+  // The lowest IQ rate for the Fs/4 shift: twice the target rate.
+  double m_shift_min_rate = 0.0;
+  // configure() warned (with control) that the Fs/4 shift is off on a
+  // zero-IF server; settle() then skips the same warning.
+  bool m_shift_off_warned = false;
 
   // Receive thread state. m_state_mutex guards m_sync (written by the
   // thread during streaming) and m_thread_error from start() on.

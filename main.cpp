@@ -230,7 +230,8 @@ static void usage() {
       "  srate=<int>       IQ sample rate in Hz; must be a rate the server\n"
       "                    offers ('list' to show them). Default: the lowest\n"
       "                    offered rate at or above the demodulator rate\n"
-      "                    (384k for FM, 48k for the other modes)\n"
+      "                    (384k for FM, 48k for the other modes), or\n"
+      "                    twice that with the Fs/4 shift\n"
       "  decimation=<int>  Decimation stage, instead of srate\n"
       "  format=<string>   IQ format: auto, float, int24, int16, uint8\n"
       "                    (default auto: int16, or uint8 for RTL-SDR)\n"
@@ -239,6 +240,9 @@ static void usage() {
       "  blklen=<int>      Block length in samples (1024 to 65536)\n"
       "  timeout=<int>     Connect, handshake and receive timeout in ms\n"
       "                    (default 5000)\n"
+      "  ifshift=<string>  Fs/4 shift against the DC spike: auto, on, off\n"
+      "                    (default auto: on for zero-IF servers, that is\n"
+      "                    RTL-SDR, and HF+ at 768k and higher)\n"
       "\n";
 
   fmt::print(stderr, "{}", usage_string);

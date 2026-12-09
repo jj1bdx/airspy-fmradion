@@ -37,6 +37,10 @@ using spyserver::StreamFormat;
 using spyserver::StreamType;
 
 constexpr double default_target_rate = 384000.0;
+// Zero-IF rule: an Airspy HF+ uses a low IF below this base rate and zero IF
+// from it on; RTL-SDR is zero IF at every rate, Airspy R2/Mini never (they
+// sample a real IF, and libairspy removes the DC before the conversion).
+constexpr std::uint32_t zero_if_min_base_rate = 768000;
 constexpr std::uint32_t max_credible_sample_rate = 1000000000;
 constexpr int max_timeout_ms = 600000;
 constexpr std::size_t min_receive_buffer = 256 * 1024;
@@ -229,6 +233,21 @@ bool SpyServerSource::parse_configuration(const std::string &text,
                  "WARNING: SpyServer: dgain= is not implemented; ignored");
   }
 
+  if (auto it = m.find("ifshift"); it != m.end()) {
+    const char *v = it->second.c_str();
+    if (strcasecmp(v, "auto") == 0) {
+      s.ifshift = IfShift::Auto;
+    } else if (strcasecmp(v, "on") == 0) {
+      s.ifshift = IfShift::On;
+    } else if (strcasecmp(v, "off") == 0) {
+      s.ifshift = IfShift::Off;
+    } else {
+      m_error = fmt::format(
+          "SpyServer: invalid ifshift: {} (use auto, on or off)", it->second);
+      return false;
+    }
+  }
+
   if (auto it = m.find("timeout"); it != m.end()) {
     int timeout = 0;
     if (!Utility::parse_int(it->second.c_str(), timeout) || timeout <= 0 ||
@@ -278,8 +297,8 @@ bool SpyServerSource::configure_session(const Settings &s) {
     m_error = "SpyServer: available sample rates (Hz): " + valid_rates();
     return false;
   }
-  if (!choose_decimation(s) || !choose_format(s) ||
-      !check_frequency(s.frequency)) {
+  if (!choose_decimation(s) || !choose_format(s) || !choose_iq_center(s) ||
+      !check_frequency(m_iq_request)) {
     return false;
   }
 
@@ -324,14 +343,13 @@ bool SpyServerSource::configure_session(const Settings &s) {
                     static_cast<std::uint32_t>(StreamType::Iq), s.timeout) ||
       !send_setting(Setting::IqFormat, m_format, s.timeout) ||
       !send_setting(Setting::IqDecimation, m_decimation, s.timeout) ||
-      !send_setting(Setting::IqFrequency, s.frequency, s.timeout) ||
+      !send_setting(Setting::IqFrequency, m_iq_request, s.timeout) ||
       (m_gain_sent && !send_setting(Setting::Gain, m_gain, s.timeout))) {
     return false;
   }
-  m_confFreq = s.frequency;
   // The server's IQ center after IQ_FREQUENCY; a later CLIENT_SYNC from the
   // receive thread updates it.
-  m_iq_frequency.store(s.frequency);
+  m_iq_frequency.store(m_iq_request);
 
   // At most 250 ms of data in the kernel buffer, within [256 KiB, 4 MiB],
   // covers stalls of the receive thread. Set after the handshake: on Linux
@@ -345,6 +363,16 @@ bool SpyServerSource::configure_session(const Settings &s) {
   if (m_receive_buffer == 0) {
     fmt::println(stderr,
                  "WARNING: SpyServer: cannot set the socket receive buffer");
+  }
+
+  // With control the device center follows IQ_FREQUENCY, so the DC spike
+  // is at the station frequency; settle() does not warn again.
+  if (m_shift_off_warned) {
+    fmt::println(stderr,
+                 "WARNING: SpyServer: zero-IF server, but IQ rate {} Hz is "
+                 "below {:.9g} Hz; the Fs/4 shift is off and the DC spike is "
+                 "at the station frequency",
+                 m_sample_rate, m_shift_min_rate);
   }
 
   m_devname = fmt::format("SpyServer {} at {}",
@@ -492,11 +520,32 @@ std::string SpyServerSource::valid_rates() const {
   return out;
 }
 
+bool SpyServerSource::zero_if_server() const {
+  const auto type = static_cast<DeviceType>(m_info.device_type);
+  if (type == DeviceType::RtlSdr) {
+    return true;
+  }
+  return type != DeviceType::AirspyOne &&
+         m_info.maximum_sample_rate >= zero_if_min_base_rate;
+}
+
 bool SpyServerSource::choose_decimation(const Settings &s) {
   double target = get_target_rate();
   if (!(target > 0.0)) {
     target = default_target_rate;
   }
+  // With the Fs/4 shift the station arrives at +Fs/4 and the spike, after
+  // main()'s shift, at -Fs/4. At an IQ rate of twice the demodulator rate
+  // -Fs/4 is the edge of the demodulator band, where the IF resampler
+  // removes the spike; at a lower rate the spike stays inside that band
+  // and the station's upper side reaches Fs/2.
+  m_zero_if = zero_if_server();
+  m_shift_off_warned = false;
+  const bool want_shift =
+      s.ifshift == IfShift::On || (s.ifshift == IfShift::Auto && m_zero_if);
+  const double shift_rate = 2.0 * target;
+  m_shift_min_rate = shift_rate;
+  const double auto_target = want_shift ? shift_rate : target;
 
   std::uint32_t n = m_min_stage;
   if (s.srate_given || s.decimation_given) {
@@ -535,10 +584,11 @@ bool SpyServerSource::choose_decimation(const Settings &s) {
       n = s.decimation;
     }
   } else {
-    // Automatic: the largest stage whose rate is at or above the target,
-    // or the highest allowed rate if no stage reaches it.
+    // Automatic: the largest stage whose rate is at or above the target
+    // (twice the target with the Fs/4 shift), or the highest allowed rate
+    // if no stage reaches it.
     for (std::uint32_t k = m_min_stage; k <= m_max_stage; ++k) {
-      if (stage_rate(k) >= target) {
+      if (stage_rate(k) >= auto_target) {
         n = k;
       }
     }
@@ -546,6 +596,21 @@ bool SpyServerSource::choose_decimation(const Settings &s) {
 
   m_decimation = n;
   m_sample_rate = stage_rate(n);
+  m_fs4_shift = want_shift && m_sample_rate >= shift_rate;
+  if (want_shift && !m_fs4_shift) {
+    if (s.ifshift == IfShift::On) {
+      m_error = fmt::format("SpyServer: ifshift=on needs an IQ rate of at "
+                            "least {:.9g} Hz; the IQ rate is {} Hz; valid "
+                            "rates (Hz): {}",
+                            shift_rate, m_sample_rate, valid_rates());
+      return false;
+    }
+    // Warned at the end of configure_session(), with control only.
+    m_shift_off_warned = m_sync.can_control != 0;
+  }
+  // Fs/4 in integer Hz; for a rate that is not a multiple of 4 the IQ
+  // center is off by less than 1 Hz, which the demodulators absorb.
+  m_shift_hz = m_fs4_shift ? m_sample_rate / 4u : 0u;
   if (m_sample_rate < target) {
     fmt::println(stderr,
                  "WARNING: SpyServer: IQ rate {} Hz is below the {:.9g} Hz "
@@ -587,6 +652,26 @@ bool SpyServerSource::choose_format(const Settings &s) {
   return true;
 }
 
+bool SpyServerSource::choose_iq_center(const Settings &s) {
+  m_confFreq = s.frequency;
+  if (s.frequency <= m_shift_hz) {
+    m_error = fmt::format(
+        "SpyServer: freq={} is too low for the Fs/4 shift at IQ rate {} Hz "
+        "(ifshift=off disables the shift)",
+        s.frequency, m_sample_rate);
+    return false;
+  }
+  m_iq_request = s.frequency - m_shift_hz;
+  return true;
+}
+
+std::string SpyServerSource::request_text() const {
+  if (m_shift_hz == 0) {
+    return fmt::format("freq={}", m_confFreq);
+  }
+  return fmt::format("freq={} - Fs/4 = {}", m_confFreq, m_iq_request);
+}
+
 bool SpyServerSource::check_frequency(std::uint32_t frequency) {
   const bool outside_iq = m_sync.maximum_iq_center_frequency != 0 &&
                           (frequency < m_sync.minimum_iq_center_frequency ||
@@ -596,16 +681,16 @@ bool SpyServerSource::check_frequency(std::uint32_t frequency) {
                                         frequency > m_info.maximum_frequency);
   if (outside_iq) {
     m_error = fmt::format(
-        "SpyServer: freq={} is outside the server's IQ center frequency range "
+        "SpyServer: {} is outside the server's IQ center frequency range "
         "{} to {} Hz",
-        frequency, m_sync.minimum_iq_center_frequency,
+        request_text(), m_sync.minimum_iq_center_frequency,
         m_sync.maximum_iq_center_frequency);
     return false;
   }
   if (outside_device) {
     m_error = fmt::format(
-        "SpyServer: freq={} is outside the device frequency range {} to {} Hz",
-        frequency, m_info.minimum_frequency, m_info.maximum_frequency);
+        "SpyServer: {} is outside the device frequency range {} to {} Hz",
+        request_text(), m_info.minimum_frequency, m_info.maximum_frequency);
     return false;
   }
   return true;
@@ -646,6 +731,17 @@ void SpyServerSource::print_specific_parms() const {
     }
     fmt::println(stderr, "SpyServer: gain index {} (set by the server{})",
                  sync.gain, sync.can_control ? "" : "; control not allowed");
+  }
+  if (m_fs4_shift) {
+    fmt::println(stderr,
+                 "SpyServer: {} server (base rate {} Hz); Fs/4 shift on, IQ "
+                 "center {} Hz",
+                 m_zero_if ? "zero-IF" : "low-IF", m_info.maximum_sample_rate,
+                 m_iq_request);
+  } else {
+    fmt::println(stderr,
+                 "SpyServer: {} server (base rate {} Hz); Fs/4 shift off",
+                 m_zero_if ? "zero-IF" : "low-IF", m_info.maximum_sample_rate);
   }
   if (m_receive_buffer > 0) {
     fmt::println(stderr, "SpyServer: socket receive buffer {} bytes",
@@ -964,7 +1060,7 @@ void SpyServerSource::handle_client_sync(const spyserver::ClientSync &sync,
     m_iq_frequency.store(sync.iq_center_frequency);
   }
 
-  const std::uint32_t requested = m_confFreq;
+  const std::uint32_t requested = m_iq_request;
   if (sync.iq_center_frequency == requested) {
     m_freq_resends = 0;
   } else {
@@ -996,23 +1092,23 @@ void SpyServerSource::handle_client_sync(const spyserver::ClientSync &sync,
         m_resend_notice = true;
         print_line(fmt::format(
             "WARNING: SpyServer: another client keeps changing the "
-            "frequency; no longer requesting freq={} Hz; receiving at {} Hz",
-            requested, sync.iq_center_frequency));
+            "frequency; no longer requesting {} Hz; receiving at {} Hz",
+            request_text(), sync.iq_center_frequency));
       }
     } else if (in_window) {
       if (center_changed || sync.can_control != prev.can_control) {
         print_line(fmt::format(
             "WARNING: SpyServer: the server does not allow control; "
-            "receiving at {} Hz instead of freq={} Hz",
-            sync.iq_center_frequency, requested));
+            "receiving at {} Hz instead of {} Hz",
+            sync.iq_center_frequency, request_text()));
       }
     } else if (center_changed || window_changed) {
       // Another client moved the device; keep streaming (stopping would
       // let any other client end this session), but warn.
       print_line(fmt::format(
-          "WARNING: SpyServer: freq={} Hz is outside the server's "
+          "WARNING: SpyServer: {} Hz is outside the server's "
           "IQ center range {} to {} Hz; receiving at {} Hz",
-          requested, sync.minimum_iq_center_frequency,
+          request_text(), sync.minimum_iq_center_frequency,
           sync.maximum_iq_center_frequency, sync.iq_center_frequency));
     }
   }
@@ -1023,7 +1119,7 @@ void SpyServerSource::handle_client_sync(const spyserver::ClientSync &sync,
 
 bool SpyServerSource::settle(spyserver::ClientSync &prev) {
   m_settled = true;
-  const std::uint32_t requested = m_confFreq;
+  const std::uint32_t requested = m_iq_request;
   if (prev.can_control == 0) {
     // Without control the device center stays, and the last CLIENT_SYNC
     // gives the window for this client's decimation. The handshake window
@@ -1032,16 +1128,16 @@ bool SpyServerSource::settle(spyserver::ClientSync &prev) {
     const std::uint32_t lo = prev.minimum_iq_center_frequency;
     const std::uint32_t hi = prev.maximum_iq_center_frequency;
     if (hi != 0 && (requested < lo || requested > hi)) {
-      fail(fmt::format("SpyServer: freq={} is outside the server's IQ center "
+      fail(fmt::format("SpyServer: {} is outside the server's IQ center "
                        "frequency range {} to {} Hz at {} Hz; the server does "
                        "not allow control (device center {} Hz)",
-                       requested, lo, hi, m_sample_rate,
+                       request_text(), lo, hi, m_sample_rate,
                        prev.device_center_frequency));
       return false;
     }
     if (hi != 0) {
       print_line(fmt::format("SpyServer: control not allowed: device center "
-                             "{} Hz; freq can be {} to {} Hz at {} Hz",
+                             "{} Hz; the IQ center can be {} to {} Hz at {} Hz",
                              prev.device_center_frequency, lo, hi,
                              m_sample_rate));
     }
@@ -1056,27 +1152,33 @@ bool SpyServerSource::settle(spyserver::ClientSync &prev) {
   if (prev.can_control != 0) {
     prev.device_center_frequency = requested;
   }
-  warn_dc_spike(prev);
+  // With control and the shift off on a zero-IF server, configure()
+  // already warned that the spike is at the station frequency.
+  if (prev.can_control == 0 || !m_shift_off_warned) {
+    warn_dc_spike(prev);
+  }
   return true;
 }
 
 void SpyServerSource::warn_dc_spike(const spyserver::ClientSync &sync) const {
-  // Airspy R2 and Mini sample a real IF. The HF+ uses a low IF at 650000
-  // Hz and below; at higher rates libairspyhf removes the DC offset and
-  // shifts the IF by 5 kHz. Neither has a DC spike of note.
-  if (m_info.device_type == static_cast<std::uint32_t>(DeviceType::AirspyOne) ||
-      m_info.device_type == static_cast<std::uint32_t>(DeviceType::AirspyHF) ||
-      sync.device_center_frequency == 0 || sync.iq_center_frequency == 0) {
+  // A low-IF server has no DC spike of note: Airspy R2 and Mini sample a
+  // real IF and libairspy removes the DC before converting it to IQ; the
+  // HF+ uses a low IF below 768000 Hz.
+  if (!m_zero_if || sync.device_center_frequency == 0 ||
+      sync.iq_center_frequency == 0) {
     return;
   }
+  // The station is at the IQ center plus the Fs/4 shift; the spike is at
+  // the device center.
+  const std::int64_t station =
+      static_cast<std::int64_t>(sync.iq_center_frequency) + m_shift_hz;
   const std::int64_t offset =
-      static_cast<std::int64_t>(sync.device_center_frequency) -
-      static_cast<std::int64_t>(sync.iq_center_frequency);
+      static_cast<std::int64_t>(sync.device_center_frequency) - station;
   if (offset > -5000 && offset < 5000) {
     print_line(fmt::format("WARNING: SpyServer: the device center is {} Hz "
-                           "from the IQ center; its DC spike falls inside "
-                           "the audio passband",
-                           offset < 0 ? -offset : offset));
+                           "from the station frequency {} Hz; its DC spike "
+                           "falls inside the audio passband",
+                           offset < 0 ? -offset : offset, station));
   }
 }
 
