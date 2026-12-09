@@ -629,10 +629,12 @@ void SpyServerSource::print_specific_parms() const {
                spyserver::device_type_name(m_info.device_type),
                m_info.device_serial, version_string(m_server_protocol));
   fmt::println(stderr,
-               "SpyServer: IQ rate {} Hz ({} Hz / 2^{}), format {}, "
+               "SpyServer: IQ rate {} Hz ({} Hz / 2^{}), format {}{}, "
                "block {} samples",
                m_sample_rate, m_info.maximum_sample_rate, m_decimation,
-               spyserver::stream_format_name(m_format), m_block_length);
+               spyserver::stream_format_name(m_format),
+               m_info.forced_iq_format != 0 ? " (forced by the server)" : "",
+               m_block_length);
   if (m_gain_sent) {
     fmt::println(stderr, "SpyServer: gain index {} (0 to {})", m_gain,
                  m_info.maximum_gain_index);
@@ -773,6 +775,10 @@ void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
 
     const std::uint32_t type = h.type();
     if (spyserver::iq_sample_size(type) != 0) {
+      // The server has processed every setting before it sends IQ data.
+      if (!m_settled && !settle(prev)) {
+        break;
+      }
       if (!handle_iq(h)) {
         break;
       }
@@ -933,6 +939,15 @@ void SpyServerSource::handle_client_sync(const spyserver::ClientSync &sync,
     std::lock_guard<std::mutex> lock(m_state_mutex);
     m_sync = sync;
   }
+  // Before the first IQ message, a CLIENT_SYNC answers one of the settings
+  // that configure() sent. A real server sent one after STREAMING_MODE or
+  // IQ_FORMAT (with the window of decimation 0: the device center alone)
+  // and one after IQ_DECIMATION, but none after IQ_FREQUENCY, so their IQ
+  // centers and windows describe intermediate states. Only record it;
+  // settle() checks the last one when the first IQ message arrives.
+  if (!m_settled) {
+    return;
+  }
   const bool center_changed =
       sync.device_center_frequency != prev.device_center_frequency ||
       sync.iq_center_frequency != prev.iq_center_frequency;
@@ -1006,6 +1021,42 @@ void SpyServerSource::handle_client_sync(const spyserver::ClientSync &sync,
   if (center_changed) {
     warn_dc_spike(sync);
   }
+}
+
+bool SpyServerSource::settle(spyserver::ClientSync &prev) {
+  m_settled = true;
+  const std::uint32_t requested = m_confFreq;
+  if (prev.can_control == 0) {
+    // Without control the device center stays, and the last CLIENT_SYNC
+    // gives the window for this client's decimation. The handshake window
+    // that check_frequency() used describes the server before the
+    // settings and can be wider.
+    const std::uint32_t lo = prev.minimum_iq_center_frequency;
+    const std::uint32_t hi = prev.maximum_iq_center_frequency;
+    if (hi != 0 && (requested < lo || requested > hi)) {
+      fail(fmt::format("SpyServer: freq={} is outside the server's IQ center "
+                       "frequency range {} to {} Hz at {} Hz; the server does "
+                       "not allow control (device center {} Hz)",
+                       requested, lo, hi, m_sample_rate,
+                       prev.device_center_frequency));
+      return false;
+    }
+    if (hi != 0) {
+      fmt::println(stderr,
+                   "SpyServer: control not allowed: device center {} Hz; "
+                   "freq can be {} to {} Hz at {} Hz",
+                   prev.device_center_frequency, lo, hi, m_sample_rate);
+    }
+  }
+  // No CLIENT_SYNC follows IQ_FREQUENCY when the device center stays, so
+  // take the request as the IQ center; a later CLIENT_SYNC that reports
+  // another center is a change. With control, the window is not checked:
+  // the server moves the device to follow IQ_FREQUENCY. A CLIENT_SYNC for
+  // such a move arrives before the first IQ message, so the device center
+  // in prev is current here.
+  prev.iq_center_frequency = requested;
+  warn_dc_spike(prev);
+  return true;
 }
 
 void SpyServerSource::warn_dc_spike(const spyserver::ClientSync &sync) const {

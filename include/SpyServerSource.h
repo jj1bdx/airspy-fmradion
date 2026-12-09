@@ -121,8 +121,13 @@ private:
   /// Returns false after a protocol error (already passed to fail()).
   bool handle_iq(const spyserver::MessageHeader &h);
   /// Handle a CLIENT_SYNC during streaming; prev is the previous one.
+  /// Before settle(), only record it.
   void handle_client_sync(const spyserver::ClientSync &sync,
                           const spyserver::ClientSync &prev);
+  /// At the first IQ message: check freq against the window of the last
+  /// CLIENT_SYNC (prev) when control is not allowed, and take freq as the
+  /// IQ center in prev. Returns false after a failure (passed to fail()).
+  bool settle(spyserver::ClientSync &prev);
   /// Print a warning when the DC spike of a zero-IF device falls near the
   /// IQ center, that is, inside the audio passband.
   void warn_dc_spike(const spyserver::ClientSync &sync) const;
@@ -169,6 +174,7 @@ private:
   IQSampleVector m_pending;    // reblocking accumulator
   unsigned m_freq_resends = 0; // IQ_FREQUENCY resends since the last match
   bool m_resend_notice = false;
+  bool m_settled = false; // the first IQ message has arrived
   bool m_have_seq = false;
   std::uint32_t m_expected_seq = 0;
   bool m_type_notice = false;
