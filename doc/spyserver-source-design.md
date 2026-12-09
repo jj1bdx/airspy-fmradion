@@ -1,0 +1,1002 @@
+# SpyServerSource design memo
+
+Date: 2026-12-08 (revised after the user's answers to the open questions; see section 10). Branch: dev-spyserver-client (implementation). Status: pushed to `origin` on 2026-12-09, not merged into `dev`. Steps 1 to 7 of section 9 are committed (`4f49069`, `d7be01b`, `dab3455`, `51b35aa`, `b6db60c`, `c285280`, `1b5821e`, `939fcb4`); `02a3224` (2026-12-09) later edited CHANGES.md, and `a40579f` (2026-12-09) changed the default IQ format to int16 (section 2.5). Doc commits on 2026-12-09: `9106b70` moved this memo and `doc/spyserver-protocol.md` from `work/` to `doc/`, `edca6a6` removed the device serial numbers, and `be32617` renamed the test file names; servers are named server A, B and C instead of by address. Real-server test results are in section 11. Section 3.2 records where the TcpClient implementation differs from the sketch; section 9, steps 3 to 6, record the names in `SpyServerProtocol.h`, the deviations, the review fixes, and the test results.
+
+Baseline inputs: `doc/spyserver-protocol.md` (requirements baseline), `include/Source.h`, `include/AirspyHFSource.h`, `sfmbase/AirspyHFSource.cpp`, `sfmbase/RtlSdrSource.cpp`, `main.cpp`, `include/DataBuffer.h`, `include/ConfigParser.h`, `include/IfResampler.h`, `sfmbase/IfResampler.cpp`, `include/FourthConverterIQ.h`, `CMakeLists.txt`, `README.md`, `CONTRIBUTING.md`, `.claude/skills/architecture/SKILL.md`.
+
+## 1. Goals and non-goals
+
+### Goals
+
+1. Add `-t spyserver`: a `Source` subclass, `SpyServerSource`, that receives IQ from an Airspy SpyServer over TCP and pushes `IQSample` blocks into the existing `DataBuffer<IQSample>`.
+2. Streaming mode is IQ only (`SPYSERVER_STREAM_MODE_IQ_ONLY` = 1). No FFT, no AF.
+3. Add a small POSIX-socket TCP client (`TcpClient`) because the repository has none. It must work on macOS and Linux, handle IPv4, IPv6 and host names, and shut down promptly from `stop()`.
+4. **Fixed requirement (sample-rate path).** The IQ rate delivered by the server, `MaximumSampleRate >> decimation`, goes through the existing `IfResampler` path in `main.cpp` to 384 kHz for FM, or to 48 kHz for NBFM, AM, DSB, USB, LSB, CW and WSPR. The new source adds no resampling path of its own. A rate below the target is also resampled up by the same `IfResampler`; the source never refuses a rate only because it is low (section 5.5). Section 5 states exactly how it plugs in.
+5. Follow the `AirspyHFSource` model: `ConfigParser` key=value configuration, a worker thread started by `start()` and joined by `stop()`, `operator bool` plus `error()`, `get_device_names()`, `print_specific_parms()`, `dropped_samples()`, and `--realtime` producer policy support.
+6. Own the protocol definitions (not copied from GPL code); see section 2.6.
+
+### Non-goals (version 1)
+
+- FFT and AF streams, server-side spectrum, DINT4.
+- Authentication, TLS, or tunneling (use SSH or a VPN, as the protocol document says).
+- Automatic reconnect. If the connection ends, the stream ends and the program exits with an error (decided; reconnect is a possible future item).
+- Server discovery and multi-server selection. `-d list` only prints one generic entry.
+- Windows support.
+- A separate resampler, a fractional decimation choice, or any rate other than `MaximumSampleRate >> n`.
+- PING/PONG keep-alive (justified in section 3.5).
+
+## 2. Protocol subset
+
+All fields are little-endian `uint32`. Source of constants: the SDR++ header
+`source_modules/spyserver_source/src/spyserver_protocol.h`
+(https://github.com/AlexandreRouma/SDRPlusPlus/blob/master/source_modules/spyserver_source/src/spyserver_protocol.h).
+
+### 2.1 Verification status
+
+- The header was fetched on 2026-12-08 with the WebFetch tool. The tool returns model-processed text, not raw bytes. Every constant and field order below matches `doc/spyserver-protocol.md`, which is an independent source. Still, mark the struct layouts and constants as **verified against the fetched header text, to be confirmed by one packet capture from a real server** (message body sizes 48 and 36, header size 20).
+- Items the header does not define and that are therefore **to verify** are listed in section 2.7.
+- The header carries a copyright line of Youssef Touil (Airspy) and "Corrections by Ryzerth". The fetched text showed no license grant.
+
+### 2.2 Constants
+
+| Name | Value | Notes |
+| --- | --- | --- |
+| Protocol version | `(2 << 24) \| (0 << 16) \| 1700` = 0x020006A4 | major in bits 31-24, minor in 23-16, build in 15-0 |
+| Max command body | 256 bytes | |
+| Max message body | 1 << 20 bytes | reject larger bodies as a protocol error |
+| Command: HELLO | 0 | |
+| Command: SET_SETTING | 2 | value 1 is not used |
+| Command: PING | 3 | not used in v1 |
+| Setting: STREAMING_MODE | 0 | send 1 (IQ only) |
+| Setting: STREAMING_ENABLED | 1 | send 1 last; send 0 on shutdown (best effort) |
+| Setting: GAIN | 2 | gain index, only when `CanControl` |
+| Setting: IQ_FORMAT | 100 | stream format value |
+| Setting: IQ_FREQUENCY | 101 | Hz |
+| Setting: IQ_DECIMATION | 102 | decimation stage |
+| Setting: IQ_DIGITAL_GAIN | 103 | semantics to verify; not sent by default |
+| Stream type | status 0, IQ 1, AF 2, FFT 4 | |
+| Stream format | invalid 0, uint8 1, int16 2, int24 3, float 4, DINT4 5 | |
+| Message: DEVICE_INFO | 0 | |
+| Message: CLIENT_SYNC | 1 | |
+| Message: PONG | 2 | ignore |
+| Message: READ_SETTING | 3 | ignore |
+| Message: IQ uint8 / int16 / int24 / float | 100 / 101 / 102 / 103 | |
+| Message: AF (200-203), FFT (300, 301) | | not requested; skip the body if received |
+| Device type | invalid 0, Airspy One 1, Airspy HF+ 2, RTL-SDR 3 | Airspy R2 and Mini both report 1; distinguish them by `MaximumSampleRate` |
+
+The `MessageType` field: mask with 0xFFFF before comparing (SDR++ treats the upper 16 bits as flags).
+
+### 2.3 Byte layouts
+
+Client command header (8 bytes):
+
+| Offset | Field |
+| --- | --- |
+| 0 | CommandType |
+| 4 | BodySize |
+
+HELLO body: `ProtocolVersion` (4 bytes), then the client name as raw bytes (no length field; `BodySize` = 4 + name length). Use the name `airspy-fmradion`. NUL terminator: **to verify** (send none; SDR++ behavior to be checked).
+
+SET_SETTING body (8 bytes): `Setting` (4), `Value` (4). A complete command is therefore 16 bytes: `{2, 8, Setting, Value}`.
+
+Server message header (20 bytes):
+
+| Offset | Field | Use |
+| --- | --- | --- |
+| 0 | ProtocolID | server version; check major and minor only (`id >> 24`, `(id >> 16) & 0xFF`) |
+| 4 | MessageType | low 16 bits are the type |
+| 8 | StreamType | 0 status, 1 IQ |
+| 12 | SequenceNumber | per stream; gap detection on the IQ stream |
+| 16 | BodySize | bytes after the header |
+
+DEVICE_INFO body (48 bytes, 12 fields in this order): DeviceType, DeviceSerial, MaximumSampleRate, MaximumBandwidth, DecimationStageCount, GainStageCount, MaximumGainIndex, MinimumFrequency, MaximumFrequency, Resolution, MinimumIQDecimation, ForcedIQFormat.
+
+CLIENT_SYNC body (36 bytes, 9 fields in this order): CanControl, Gain, DeviceCenterFrequency, IQCenterFrequency, FFTCenterFrequency, MinimumIQCenterFrequency, MaximumIQCenterFrequency, MinimumFFTCenterFrequency, MaximumFFTCenterFrequency.
+
+Accept bodies larger than these sizes (ignore trailing bytes) and reject smaller ones. Parse with explicit byte offsets and a `load_le32()` helper (`memcpy` plus byte swap when `std::endian::native` is big), not by casting packed structs.
+
+### 2.4 IQ data formats and conversion to `IQSample`
+
+IQ message body: interleaved I, Q pairs. Sample count = `BodySize / (2 * bytes_per_component)`. A body that is not a whole number of samples is a protocol error.
+
+| Message type | Component | Bytes per I/Q pair | Conversion to float | Source of scale |
+| --- | --- | --- | --- | --- |
+| 100 uint8 | offset binary, 128 = zero | 2 | `(v - 128) / 128` | same as `RtlSdrSource::callback` (sfmbase/RtlSdrSource.cpp, `re / 128`) |
+| 101 int16 | signed LE | 4 | `v / 32768` | to verify |
+| 102 int24 | signed LE, 3 bytes, sign-extend bit 23 | 6 | `v / 8388608` | to verify |
+| 103 float | IEEE 754 LE | 8 | as is (full scale +-1.0) | to verify |
+
+Float was the default format for most servers until 2026-12-09; int16 is the default since `a40579f` (section 2.5). The float scale (full scale +-1.0) was the assumption that mattered most and is the first item to check with a real server (section 8.3). Decode by the `MessageType` of each message, not by the configured format. A server that forces another format (`ForcedIQFormat`) is then handled without special cases.
+
+Absolute level matters downstream: the IF squelch (`-l`) and the `if_rms` display use the sample magnitude. The scale above gives the same +-1.0 full scale as the other sources.
+
+### 2.5 Format selection
+
+Key: `format=auto|float|int24|int16|uint8`, default `auto`.
+
+**Revised 2026-12-09 (`a40579f`, the user's decision):** the format given with `format=` is requested first; without it, the default is `int16` instead of `float` (rule 3 below); RTL-SDR is unchanged (`uint8`). A server-forced format still wins (rule 1). The no-data hint now applies to an explicit `format=float` or `format=int24` and suggests `format=int16` or `format=uint8`; the automatic choice gets no hint. The original text follows, with rule 3 and the fallback paragraph updated.
+
+Preference order (quality first, bandwidth last): **float, int24, int16, uint8**. The `auto` rules, applied in this order:
+
+1. If `DEVICE_INFO.ForcedIQFormat` is nonzero, use it. Valid IQ values are 1 to 4. If the user gave an explicit `format=` that differs, print `WARNING: server forces IQ format X; format=Y ignored`. A forced value of 5 (DINT4) or above 5 is not an IQ format; fail with an error.
+2. Else, if `DeviceType` is RTL-SDR (3), use `uint8`. The RTL-SDR ADC has 8 bits, so wider formats add bandwidth and no information.
+3. Else use `int16` (`float` before `a40579f`). int16 needs half the network rate of float.
+
+An explicit `format=` value is used as given unless rule 1 applies. `uint8` is intended for low-bandwidth links and for RTL-SDR servers.
+
+Fallback order: there is no automatic renegotiation, because SET_SETTING has no reply. The source decodes by the `MessageType` of each IQ message (section 2.4). If the first IQ message has a different type from the one requested, it prints one notice and continues. If no IQ data arrives within the 5 s idle timeout after an explicit `format=float` or `format=int24`, the error text suggests `format=int16` or `format=uint8` (before `a40579f`: in `auto` mode with float, it suggested `format=int24`, then `int16`, then `uint8`). Whether every server version accepts float and int24 is to be tested (section 2.7, item 10).
+
+Payload size per format (bytes per complex sample = 2 x component size). Bitrates exclude the 20-byte message header and TCP/IP overhead, which add about 1 to 3 percent:
+
+| Format | Bytes per complex sample | HF+ at 384 kHz | R2 at 625 kHz | RTL-SDR at 640 kHz |
+| --- | --- | --- | --- | --- |
+| uint8 | 2 | 0.77 MB/s, 6.1 Mbit/s | 1.25 MB/s, 10.0 Mbit/s | 1.28 MB/s, 10.2 Mbit/s |
+| int16 | 4 | 1.54 MB/s, 12.3 Mbit/s | 2.50 MB/s, 20.0 Mbit/s | 2.56 MB/s, 20.5 Mbit/s |
+| int24 | 6 | 2.30 MB/s, 18.4 Mbit/s | 3.75 MB/s, 30.0 Mbit/s | 3.84 MB/s, 30.7 Mbit/s |
+| float | 8 | 3.07 MB/s, 24.6 Mbit/s | 5.00 MB/s, 40.0 Mbit/s | 5.12 MB/s, 41.0 Mbit/s |
+
+Guidance for README: wired 100 Mbit/s Ethernet carries all rows. A weak Wi-Fi link or a mobile link needs `format=int16` or `format=uint8`; the dynamic range of `uint8` is about 48 dB, which is adequate for NBFM and AM and for RTL-SDR servers.
+
+### 2.6 License point
+
+airspy-fmradion is GPL-3.0, and SDR++, spyserver_client and gr-osmosdr are GPL-3.0, so code reuse is license-compatible. Recommendation: do not copy. Write `include/SpyServerProtocol.h` from this memo: our own `enum class` names, explicit byte offsets, and our own serializer and parser functions. Constants and field order are protocol facts. Cite the SDR++ header in a comment as the reference. The header itself shows a copyright line without a visible license grant, which is one more reason not to paste it.
+
+### 2.7 Items not defined by the header (to verify with a real server)
+
+1. Whether the HELLO name has a NUL terminator.
+2. Meaning of `GAIN` value: assumed gain index in `0..MaximumGainIndex`.
+3. Meaning and range of `IQ_DIGITAL_GAIN`. Do not send it in v1 unless the user needs it (step 8 in section 9 is gated on this).
+4. Whether `DecimationStageCount` is an inclusive or exclusive upper bound for the decimation value. Default selection uses `n < DecimationStageCount`; an explicit `decimation=DecimationStageCount` is accepted only after the check.
+5. Whether the server answers a SET_SETTING (it appears to send a CLIENT_SYNC only when state changes). The design does not depend on an answer; the measured data rate check (section 3.4) detects a wrong rate.
+6. Whether the server closes idle connections between the handshake and `STREAMING_ENABLED`.
+7. The IQ message body size the server uses (the design handles any size up to 1 MiB).
+8. Typical `MaximumSampleRate` per device type (section 5.6 uses assumed values).
+9. The scale of the int16, int24 and float IQ samples. Assumed: `v / 32768`, `v / 8388608`, and float full scale +-1.0. The float scale is the most important because float is the default for non-RTL-SDR servers.
+10. Whether every server version and device type accepts `IQ_FORMAT` float and int24, and what `ForcedIQFormat` values occur in practice.
+11. Whether setting `IQ_FREQUENCY` moves the device center when `CanControl` is true (see the "To test with a real server" list in section 8.3).
+
+## 3. Class design
+
+### 3.1 Why a separate `TcpClient`
+
+Decision: a small separate class in `include/TcpClient.h` and `sfmbase/TcpClient.cpp`.
+
+- It has no knowledge of the protocol, so it is testable alone and reusable.
+- It keeps socket error handling (`getaddrinfo`, `poll`, `errno`, partial I/O, platform `SIGPIPE` differences) out of the protocol state machine.
+- `SpyServerSource` stays about the protocol and the sample conversion.
+- Cost: two more files and CMake entries. Acceptable.
+
+### 3.2 `TcpClient` sketch
+
+```cpp
+// include/TcpClient.h
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+class TcpClient {
+public:
+  enum class Result { Ok, Timeout, Closed, Cancelled, Error };
+
+  TcpClient() = default;
+  ~TcpClient();                      // close()
+  TcpClient(const TcpClient &) = delete;
+  TcpClient &operator=(const TcpClient &) = delete;
+
+  /// Resolve host (name, IPv4 or IPv6 literal) and connect.
+  /// Tries every getaddrinfo result in order, each within the timeout.
+  bool connect(const std::string &host, const std::string &port,
+               std::chrono::milliseconds timeout, std::string &error);
+
+  /// Request a receive buffer size; call after connect(). Returns the value
+  /// the kernel granted (getsockopt), or 0 on failure.
+  int set_receive_buffer(int bytes);
+
+  /// Read exactly len bytes. Waits at most idle_timeout for each wait for
+  /// data; returns Cancelled when *cancel becomes true (checked at least
+  /// every 100 ms), Closed on orderly peer shutdown, Timeout, or Error.
+  Result read_exact(void *dst, std::size_t len,
+                    std::chrono::milliseconds idle_timeout,
+                    const std::atomic_bool *cancel);
+
+  /// Write all bytes; loops over partial writes; thread-safe against other
+  /// write_all() calls (internal mutex).
+  Result write_all(const void *src, std::size_t len,
+                   std::chrono::milliseconds timeout);
+
+  /// Wake any blocked read_exact()/write_all() in another thread. Safe to
+  /// call from any thread; does not close the descriptor.
+  void shutdown() noexcept;
+
+  /// Close the descriptor. Call only when no other thread uses the object
+  /// (after joining the reader).
+  void close() noexcept;
+
+  bool is_open() const noexcept;
+  std::string peer() const;         // "host:port (resolved address)"
+  const std::string &last_error() const { return m_error; }
+
+private:
+  Result wait_fd(short events, std::chrono::milliseconds timeout,
+                 const std::atomic_bool *cancel);
+  std::atomic<int> m_fd{-1};
+  std::mutex m_write_mutex;
+  std::vector<std::uint8_t> m_rxbuf;   // 64 KiB read-ahead
+  std::size_t m_rx_pos = 0, m_rx_end = 0;
+  std::string m_peer, m_error;
+};
+```
+
+Design decisions:
+
+| Topic | Decision | Reason |
+| --- | --- | --- |
+| Blocking mode | Non-blocking descriptor, `poll()` for every wait | Uniform timeouts and cancellation on macOS and Linux without `SO_RCVTIMEO` differences; connect timeout with the same mechanism |
+| Connect | `getaddrinfo(AF_UNSPEC, SOCK_STREAM, AI_NUMERICSERV)` (implemented without `AI_ADDRCONFIG`; see "As implemented" below); for each result: non-blocking `connect`, `poll(POLLOUT)` with timeout, check `SO_ERROR`; next address on failure | Host names, IPv4, IPv6, dual-stack fallback. Default timeout 5 s (`timeout` key). `getaddrinfo` itself has no timeout; document it |
+| Resolution | Done in `configure()` on the main thread | Main already holds no threads except the signal thread at that point (main.cpp:482-485) |
+| `TCP_NODELAY` | Set | Commands are 16 bytes and rare; avoids Nagle delay on a retune. No cost for the receive direction |
+| `SO_RCVBUF` | Left at the system default until the rate is known; then `set_receive_buffer(clamp(rate_bytes_per_s / 4, 256 KiB, 4 MiB))` before `STREAMING_ENABLED`. Print the granted size in `print_specific_parms()` | About 250 ms of data covers scheduling stalls of the receive thread. The kernel may clamp it (Linux doubles the value and caps at `rmem_max`; macOS caps at `kern.ipc.maxsockbuf`). On Linux an explicit value disables receive buffer autotuning, so do not set it before the handshake and keep it modest |
+| `SIGPIPE` | `MSG_NOSIGNAL` on Linux; `SO_NOSIGPIPE` on macOS (implemented: set before connect) | `main.cpp` blocks only SIGINT, SIGQUIT and SIGTERM (main.cpp:482-485). A write to a closed socket would otherwise kill the process |
+| `TCP_KEEPALIVE` | Set `SO_KEEPALIVE` | Detects a dead peer when the stream is idle before `start()`; the data loop uses its own idle timeout |
+| Exact-length reads | `read_exact()` loops on `recv` until `len` bytes arrive; EINTR retried; `EAGAIN` goes to `poll`; `recv` returning 0 gives `Closed` | TCP is a byte stream. A header or body can arrive split across several `recv` calls, and several messages can arrive in one |
+| Read-ahead | 64 KiB internal buffer. A request smaller than the buffered amount is a `memcpy`; a request larger than the buffer capacity reads straight into the destination | Header (20 bytes) plus body would otherwise cost two syscalls per message; coalesced messages cost one |
+| Shutdown | `shutdown(fd, SHUT_RDWR)` from `stop()`; `close()` only after the reader thread is joined | `shutdown` wakes a blocked `poll`/`recv` on both macOS and Linux. Closing a descriptor another thread still uses allows descriptor reuse races |
+| Cancellation | `read_exact` polls in slices of at most 100 ms and checks `*cancel` | The `stop_flag` set by a signal ends the thread even if `shutdown()` is not called |
+| Write | `poll(POLLOUT)` loop; mutex-protected | The reader thread may send a corrective `IQ_FREQUENCY` while `stop()` sends `STREAMING_ENABLED=0` |
+
+**As implemented (`d7be01b`).** Differences from the sketch and the table above, after the cpp-expert review:
+
+- **No `AI_ADDRCONFIG`.** With it, `getaddrinfo()` can drop every IPv6 result, `::1` included, on a host whose only IPv6 address is the loopback. Without it, an unusable address family fails quickly in `connect()` and the next address is tried. `AI_NUMERICSERV` is set, so the port must be numeric.
+- **Socket options.** `FD_CLOEXEC`, `O_NONBLOCK` and (macOS) `SO_NOSIGPIPE` are set before `connect()`, because macOS `setsockopt()` can fail on a connection the peer has already reset. `TCP_NODELAY` and `SO_KEEPALIVE` are set after `connect()`, and a failure is ignored.
+- **`last_error()`** returns `std::string` by value under a mutex, because the receive thread and a writing thread can both set it. The text is set for `Error` results and for `Closed` results caused by `ECONNRESET` or `EPIPE`.
+- **`shutdown()` is sticky until the next `connect()`.** After it, `read_exact()` and `write_all()` return `Cancelled`, not `Closed`, and `write_all()` sends nothing. `stop()` must therefore send `STREAMING_ENABLED=0` before `shutdown()`, as section 3.6 already orders. `read_exact()` still returns bytes already in its buffer.
+- **The cancel flag** is checked on every pass of the `read_exact()` loop, not only while waiting, so data that keeps arriving does not delay cancellation.
+- **Any `read_exact()` result other than `Ok` ends the connection.** After a timeout or cancellation in the middle of a request, the number of bytes consumed is unknown, so the stream position is lost. `SpyServerSource` must not retry a read.
+- **Timeouts are per wait.** The `write_all()` timeout applies to each wait for buffer space, not to the whole call. The connect timeout applies to each address, so a name with several unreachable addresses can take that many timeouts. `connect()` has no cancel flag.
+- **`set_receive_buffer()`** ignores a `setsockopt()` failure and returns the size `getsockopt()` reports (macOS refuses sizes above `kern.ipc.maxsockbuf` instead of clamping).
+
+Tested on macOS with a scratch driver (not committed): IPv4, `::1` and `localhost` streams with mixed request sizes, a refused port, an unresolvable host, a non-numeric port, a 500 ms connect timeout to 192.0.2.1, the idle timeout, `shutdown()` and cancel-flag wakeups (also while data keeps arriving), peer close in the middle of a read, a 4 MiB `write_all()` to a slow reader, a write to a closed peer (no `SIGPIPE`), and reconnect. The Linux paths are untested.
+
+### 3.3 `SpyServerSource` header sketch
+
+```cpp
+// include/SpyServerSource.h
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "Source.h"
+#include "SpyServerProtocol.h"
+#include "TcpClient.h"
+
+class SpyServerSource : public Source {
+public:
+  /// No network access here; dev_index must be 0.
+  explicit SpyServerSource(int dev_index);
+  virtual ~SpyServerSource() override;     // calls stop(), then closes
+
+  /// Connect, handshake, validate, send all settings except STREAMING_ENABLED.
+  virtual bool configure(const std::string &configuration) override;
+  virtual std::uint32_t get_sample_rate() const override;   // IQ rate
+  virtual std::uint32_t get_frequency() const override;     // IQ center
+  virtual bool is_low_if() const override { return true; }  // no Fs/4 shift
+  virtual void print_specific_parms() const override;
+  virtual bool start(DataBuffer<IQSample> *buf,
+                     std::atomic_bool *stop_flag) override;
+  virtual bool stop() override;             // idempotent
+  virtual operator bool() const override {
+    return m_error.empty() && !m_failed.load();
+  }
+
+  /// One generic entry: there is no server enumeration.
+  static void get_device_names(std::vector<std::string> &devices);
+
+private:
+  struct Settings;                          // parsed -c values
+  bool parse_configuration(const std::string &text, Settings &s);
+  bool handshake();                         // HELLO, DEVICE_INFO, CLIENT_SYNC
+  bool choose_decimation(const Settings &s);
+  bool send_setting(SpyServerSetting id, std::uint32_t value);
+  void run();                               // receive thread body
+  bool read_message(SpyServerMessageHeader &h);
+  void handle_client_sync(const std::uint8_t *body, std::size_t len);
+  void convert_and_push(const SpyServerMessageHeader &h);
+  void fail(const std::string &message);    // thread-safe; sets m_failed
+
+  TcpClient m_tcp;
+  SpyServerDeviceInfo m_info{};
+  SpyServerClientSync m_sync{};             // updated by the thread: guarded
+  std::mutex m_sync_mutex;
+  std::uint32_t m_decimation = 0;
+  std::uint32_t m_sample_rate = 0;          // MaximumSampleRate >> m_decimation
+  std::atomic<std::uint32_t> m_iq_frequency{0};
+  std::uint32_t m_format = 0;               // stream format sent in IQ_FORMAT
+  bool m_explicit_rate = false;             // srate= or decimation= given
+  std::size_t m_block_length = 0;           // samples per pushed block
+  std::unique_ptr<std::thread> m_thread;
+  std::atomic_bool m_failed{false};
+  std::atomic_bool m_stopping{false};
+  std::string m_thread_error;               // guarded by m_sync_mutex
+  // statistics (written by the thread, read by print_specific_parms)
+  std::atomic<std::uint64_t> m_messages{0}, m_gap_events{0}, m_lost_messages{0};
+  std::vector<std::uint8_t> m_body;         // reused message body buffer
+  IQSampleVector m_pending;                 // reblocking accumulator
+};
+```
+
+Notes on the interface:
+
+- `is_low_if()` returns true. In `main.cpp:895` `enable_fs_fourth_downconverter = !is_low_if()`; the Fs/4 converter exists only because the zero-IF devices tune the hardware to `f - Fs/4` (compare `AirspyHFSource.cpp:206-217`). SpyServer IQ is already centered on `IQ_FREQUENCY` by the server's DDC, so no shift is applied. The name "low IF" is misleading for this case; add a comment in `SpyServerSource.h` stating that true means "no Fs/4 shift needed".
+- `get_frequency()` returns the IQ center frequency actually in effect, and `m_confFreq` is the requested frequency. `main.cpp:881-886` prints both only when they differ by more than 1 Hz; `main.cpp:1235-1241` uses `get_frequency()` for the ppm display.
+- The constructor performs no I/O because `main.cpp`'s `get_device()` (main.cpp:254-300) constructs the source before `configure()` and has no host to give it. All network work is in `configure()`.
+- `get_device_names()` returns `{"SpyServer (set host= and port= with -c)"}`. This makes `-d 0` (the default) valid and `-d list` print one line (main.cpp:271-281).
+- Do not use a static `m_this` pointer as the other sources do (`AirspyHFSource.cpp:34`). The receive thread is a member function and needs no C callback.
+- Thread safety of errors: `Source::error()` (include/Source.h:97) is non-virtual and unsynchronized. The thread never writes `m_error`. It calls `fail()`, which stores the text under `m_sync_mutex` and sets `m_failed`. `stop()` moves the text into `m_error` after the join. `operator bool` reads the atomic flag. See section 3.7.
+
+### 3.4 Receive thread and state machine
+
+Phases and who runs them:
+
+| State | Thread | Action | Failure |
+| --- | --- | --- | --- |
+| 1 Connect | main, in `configure()` | `TcpClient::connect` | error text with host, port, `strerror` |
+| 2 HELLO | main | send HELLO | write error |
+| 3 Wait DEVICE_INFO + CLIENT_SYNC | main | read messages until both arrived or 5 s (the `timeout` key) elapsed; check protocol major/minor; ignore other types | timeout, protocol mismatch, body too large, wrong size |
+| 4 Validate and choose | main | section 4 and 5 rules: frequency window, decimation, format, gain | error text; no settings sent yet |
+| 5 Settings | main | `STREAMING_MODE=1`, `IQ_FORMAT`, `IQ_DECIMATION`, `IQ_FREQUENCY`, optional `GAIN` | write error |
+| 6 Receive buffer | main | `set_receive_buffer` | warning only |
+| (configure returns; main builds the resampler and decoders) | | | |
+| 7 Enable | main, in `start()` | send `STREAMING_ENABLED=1`, then create the thread | error returned from `start()` |
+| 8 Data loop | receive thread | read header, read body, dispatch by type | `fail()`, then push_end |
+| 9 Exit | receive thread | flush nothing, `m_buf->push_end()`, `mark_ready()` if not done | |
+
+`STREAMING_ENABLED=1` is sent from `start()`, not `configure()`, because main spends time between the two (resampler and filter construction, audio setup: main.cpp:1014-1120). Enabling earlier would let the server drop data while nobody reads, and the first block would be stale.
+
+The data loop in `run()`:
+
+```
+loop until stop_flag or m_stopping:
+    read_message(header)            // 20 bytes, idle timeout 5 s -> fail("stalled")
+    if BodySize > 1 MiB            -> fail("protocol error")
+    read body into m_body (resize, reused)
+    switch (MessageType & 0xFFFF):
+      100..103: check sequence; convert_and_push
+      1: handle_client_sync
+      0: ignore (a second DEVICE_INFO is not expected; log once)
+      2, 3: ignore
+      default: ignore body (already consumed); count unknown types
+```
+
+Sequence number gap detection:
+
+- Track `m_expected_seq` for `StreamType == 1` only. First IQ message initializes it.
+- `delta = seq - m_expected_seq` as `uint32_t` arithmetic (wraps correctly). `delta == 0` is normal. A small positive `delta` means `delta` messages were lost. A very large value (above 2^31) is a reorder or a reset, treated as a resync without counting.
+- On loss: `m_lost_messages += delta`, `m_gap_events++`, and add `delta * samples_in_this_message` to the inherited `m_dropped_samples` (an estimate; the message size is assumed constant). Print one line to stderr at the first gap of an episode (same policy as `DataBuffer::push`, include/DataBuffer.h:68-81), not per gap.
+- The existing exit summary already prints `source.dropped_samples()` (main.cpp:378), so the estimate is reported without a main.cpp change.
+- Do not discard the partially filled reblock accumulator on a gap; the phase discontinuity is one click in the audio, and splicing is the only other choice.
+- Rate verification: for the first 2 seconds of streaming, count received samples and compare against `m_sample_rate`. If the measured rate differs by more than 5 percent, print a warning ("server delivers about X Hz, expected Y Hz"). This catches a rejected decimation setting, since SET_SETTING has no reply.
+
+Reblocking: each message is converted straight into `m_pending` (reserve `m_block_length`). Whenever it reaches `m_block_length` samples it is pushed with `std::move` and a new vector is reserved; a long message produces several blocks. Reason: `main.cpp:1166-1175` derives the nominal block period from the first block and states "Blocks of the sources have a fixed length", and `IfResampler::process` asserts `input_size <= max_input_length` = 65536 (sfmbase/IfResampler.cpp, `assert(input_size <= max_input_length)`). Default block length: the largest power of two not above `rate / 100`, clamped to `[1024, 65536]`, so that one block is about 5 to 10 ms (384 kHz gives 2048, the same as `AirspyHFSource` in main.cpp:908-910). `blklen=<int>` overrides it within the same clamp (as `RtlSdrSource` does, sfmbase/RtlSdrSource.cpp:243-251).
+
+`CLIENT_SYNC` mid-stream (`handle_client_sync`):
+
+1. Parse and store under `m_sync_mutex`.
+2. Print a one-line notice to stderr when `DeviceCenterFrequency`, `IQCenterFrequency` or `CanControl` changed.
+3. If `IQCenterFrequency != m_iq_frequency` and the requested frequency lies in the new `[MinimumIQCenterFrequency, MaximumIQCenterFrequency]`, send `IQ_FREQUENCY` again with the requested value (from the receive thread, through the mutex-protected `write_all`).
+4. If the requested frequency is outside the new window: print a warning, update `m_iq_frequency` to `IQCenterFrequency`, and keep streaming. The audio will be mistuned, so the warning is the only feedback. Do not abort (a second client retuning the device must not kill a running session).
+5. Never change gain or decimation here.
+
+### 3.5 PING/PONG
+
+Not needed in v1.
+
+- The server sends IQ continuously once streaming is enabled; the receive idle timeout (5 s) detects a dead server, and `SO_KEEPALIVE` covers the pre-start window.
+- PING is useful only to measure round-trip time or to hold an idle control session open. Neither applies.
+- If item 6 in section 2.7 shows the server drops idle sessions between `configure()` and `start()`, add a PING from `start()` or move `STREAMING_ENABLED` earlier. `PONG` bodies are ignored already.
+
+### 3.6 Stop and teardown ordering
+
+`main.cpp` ends the loop (stop flag or `pull_end_reached`, main.cpp:1145-1150), closes audio, then calls `up_srcsdr->stop()` (about main.cpp:1443), prints the summary, and lets the destructor finish.
+
+`SpyServerSource::stop()` (idempotent, so the destructor calls it too):
+
+1. If `m_thread` is null, return true.
+2. `m_stopping = true`.
+3. Best effort: `write_all(STREAMING_ENABLED=0)` with a 100 ms timeout; ignore failure.
+4. `m_tcp.shutdown()` wakes the blocked `poll`/`recv`.
+5. `m_thread->join()`; `m_thread.reset()`.
+6. `m_tcp.close()`.
+7. Move the thread error (if any) into `m_error`.
+8. `m_producer->check()` before the join, as the other sources do (sfmbase/AirspyHFSource.cpp:421-423).
+
+The thread's last action is `m_buf->push_end()`, as `RtlSdrSource::run` does (sfmbase/RtlSdrSource.cpp:381-386), so a main loop blocked in `DataBuffer::pull()` wakes and exits when the server closes the connection.
+
+`--realtime`: in `start()` call `make_producer("SpyServer", m_block_length / rate)` (as sfmbase/RtlSdrSource.cpp:316). In `run()` call `apply_self()`, `mark_ready()` and `tick()` on each loop pass, and call `mark_ready()` on every exit path, otherwise `wait_realtime_ready()` (main.cpp:998-1001) waits its full 2 s.
+
+### 3.7 Error propagation to main.cpp
+
+- `configure()` failures: return false with `m_error` set; `main.cpp:876-879` prints `ERROR: configuration: ...` and exits.
+- `start()` failures (send error): return false; `main.cpp:1004-1007` prints and exits through `operator bool`.
+- Failures in the running thread: `fail()` stores the message and `m_failed` becomes true; the thread then calls `push_end()`. The main loop ends through `pull_end_reached()` and sets the stop flag, but **`main.cpp` never prints the source error after the loop**. Required main.cpp change: after `up_srcsdr->stop()`, if `!(*up_srcsdr)` print `ERROR: source: {error()}` (also fixes the same silent failure for `RtlSdrSource`, sfmbase/RtlSdrSource.cpp:371-379). Optionally return a nonzero exit status.
+
+## 4. Configuration keys (`-c`)
+
+`ConfigParser` splits on `,` and `&` and at the first `=` only (sfmbase/ConfigParser.cpp), so `host=::1` and `host=fe80::1%en0` parse correctly. Values are parsed with `Utility::parse_int(s, v, allow_unit)` (include/Utility.h:73), which accepts unit suffixes when the third argument is true, as the other sources use for `freq` and `srate`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `host=<string>` | `127.0.0.1` | server name, IPv4 or IPv6 literal |
+| `port=<int>` | `5555` | TCP port, 1..65535 |
+| `freq=<int>` | `100000000` | desired center frequency in Hz; becomes `IQ_FREQUENCY` |
+| `srate=<int>` | not given: automatic choice | requested IQ rate in Hz; must equal `MaximumSampleRate >> n` for an allowed `n`. `list` prints the allowed rates as the error text (as `AirspyHFSource.cpp:287-290`). An explicit value takes priority over the automatic choice and is accepted whenever it is a valid stage, also below the target rate (with a warning; section 5.5). An invalid value is an error that lists the valid rates |
+| `decimation=<int>` | not given: automatic choice | decimation stage `n` instead of `srate`; giving both is an error unless consistent; same priority and validity rules as `srate` |
+| `format=<string>` | `auto` | `auto`, `float`, `int24`, `int16`, `uint8`; rules and fallback order in section 2.5 |
+| `gain=<int>` | not sent | gain index `0..MaximumGainIndex`; sent only when `CanControl` |
+| `blklen=<int>` | derived | samples per pushed block, clamped to `[1024, 65536]` |
+| `timeout=<int>` | `5000` | connect and handshake timeout in ms |
+| `dgain=<int>` | not sent | digital gain; not implemented in version 1, deferred until its semantics are verified (section 2.7, item 3) |
+
+Behavior rules:
+
+- **Frequency mapping.** `freq` maps directly to `IQ_FREQUENCY`. `m_confFreq = freq`. `get_frequency()` returns the IQ center from the latest CLIENT_SYNC after the settings are sent. No Fs/4 offset: the server's per-client DDC centers the IQ stream on `IQ_FREQUENCY` (for contrast, `AirspyHFSource.cpp:206-217` shifts the tuner by Fs/4 and `main.cpp:1204-1210` shifts back).
+- **Frequency validation.** Reject `freq` outside `[MinimumIQCenterFrequency, MaximumIQCenterFrequency]` from CLIENT_SYNC, and outside `[MinimumFrequency, MaximumFrequency]` from DEVICE_INFO when those are nonzero. The error message states both limits. The check runs before any setting is sent.
+- **`CanControl` true.** The client may set gain and, through `IQ_FREQUENCY`, move the hardware. Whether `IQ_FREQUENCY` also moves the hardware center is server behavior, to be tested with a real server (section 8.3).
+- **`CanControl` false.** `freq` is still sent, inside the window. `gain=` is not sent; print `WARNING: server does not allow gain control; gain ignored` once. A frequency outside the window is a hard error with the allowed range.
+- **`MinimumIQDecimation` and the target rate.** The decimation `n` must satisfy `n >= MinimumIQDecimation`. An explicit `srate` or `decimation` that violates it is an error that prints the minimum allowed stage and the resulting maximum rate. A low IQ rate is not an error. Without `srate=` or `decimation=`, the automatic choice never picks a rate below the target when a stage at or above it exists, and when the server's limits leave no such stage it uses the highest allowed rate with a warning. An explicit `srate=` or `decimation=` has priority over the automatic choice: it is accepted when it is a valid stage, also below the target, with a warning. In both cases `IfResampler` upsamples (section 5.5).
+- **`ForcedIQFormat`.** If nonzero it overrides `format` (warning printed when an explicit `format=` differs). The IQ_FORMAT setting is then sent with the forced value. See section 2.5.
+- **DC spike warning.** The server-side DDC of a zero-IF device leaves the hardware DC spike at `DeviceCenterFrequency - IQCenterFrequency` from baseband. When `abs(DeviceCenterFrequency - IQCenterFrequency)` is below 5 kHz print a warning that the spike falls inside the audio passband. Fine tuning is not available in `main.cpp` (main.cpp:1198-1200 comment).
+
+## 5. Sample rate integration
+
+### 5.1 How the other sources reach 384 kHz or 48 kHz (main.cpp)
+
+1. `main.cpp:889` reads `ifrate = get_sample_rate()` **after** `configure()` and **before** `start()`. This ordering forces the SpyServer rate to be known inside `configure()`, hence the connect and handshake there.
+2. `main.cpp:895` sets `enable_fs_fourth_downconverter = !is_low_if()`. Airspy HF+ and RTL-SDR (zero-IF) give true; their hardware is tuned to `f - Fs/4` and `FourthConverterIQ(false)` (main.cpp:1014, 1204-1210, include/FourthConverterIQ.h) shifts the stream by +Fs/4 at the source rate. This step does not change the rate. The Airspy R2/Mini source reports low-IF (no shift).
+3. `main.cpp:937-952` selects the decimation ratio by modulation: `FM` uses `FmDecoder::sample_rate_if` = 384000 (include/FmDecode.h:38); `NBFM` uses `NbfmDecoder::internal_rate_pcm` = 48000 (include/NbfmDecode.h:34); `AM`, `DSB`, `USB`, `LSB`, `CW`, `WSPR` use `AmDecoder::internal_rate_pcm` = 48000 (include/AmDecode.h:36).
+4. `main.cpp:962` sets `demodulator_rate = ifrate / if_decimation_ratio`, which equals the target.
+5. `main.cpp:1016-1019` builds `IfResampler(ifrate, demodulator_rate)` and sets `enable_downsampling = (ifrate != demodulator_rate)`. This is an exact floating-point comparison; at an exact 384000 or 48000 the resampler is bypassed (`main.cpp:1213-1217`).
+6. `main.cpp:1214-1215` applies `if_resampler.process()` to every block. The `-r` ppm adjustment (main.cpp:927-929) changes `ifrate` only.
+
+The Airspy R2 at 10 MHz and the RTL-SDR at 1.152 MHz already go through this path with non-integer ratios (10 000 000 / 384 000 = 26.04), so r8brain accepts arbitrary rational ratios.
+
+### 5.2 How `SpyServerSource` plugs in
+
+- It reports `get_sample_rate() = MaximumSampleRate >> decimation` (exact integer).
+- It reports `is_low_if() = true`, so no `FourthConverterIQ` runs. The IQ stream is already centered.
+- Every block goes through the same `IfResampler` and decoders. There is no resampler in the source and none is added to `main.cpp`.
+- A rate below the target is upsampled by the same `IfResampler` object (r8brain accepts any ratio); no other path exists for it.
+- `ifrate` equals the target exactly for the HF+ at decimation 1 (768000 >> 1 = 384000) and decimation 4 for 48 kHz; the resampler is bypassed there and the path costs nothing.
+
+### 5.3 Assumptions in main.cpp and IfResampler about the rate ratio
+
+| Assumption | Location | Effect on SpyServerSource |
+| --- | --- | --- |
+| Rate must be positive | main.cpp:931-935 | always true |
+| Upsampling ratio `demodulator_rate / ifrate` must not exceed 64 | main.cpp:966-976 (`max_if_upsampling_ratio = 64`) | Hard limit; stays as is. Reached only when `ifrate` is below 6000 Hz (FM) or 750 Hz (48 kHz modes); see section 5.5 |
+| No integer-ratio requirement | `IfResampler` is r8brain `CDSPResampler` (sfmbase/IfResampler.cpp:24-30) | any `MaximumSampleRate >> n` works |
+| Input block size at most `IfResampler::max_input_length` = 65536 | include/IfResampler.h:31, assert in `IfResampler::process` | `blklen` is clamped to 65536 |
+| Equal-rate bypass uses `!=` on doubles | main.cpp:1019 | exact for integer rates |
+| Block length is constant (period taken from the first block) | main.cpp:1166-1175 | reblocking in the source |
+| r8brain transition band is 10 percent of the output Nyquist, 140 dB | include/IfResampler.h:33-37 | none |
+| Downsampling ratio is not limited | no check in main.cpp | large ratios cost CPU (R2 at 10 MHz to 48 kHz is 208:1); the default decimation selection keeps the ratio below 2 |
+
+### 5.4 Target rate interface (`Source::set_target_rate`)
+
+`Source` does not know the modulation, and `main.cpp` selects the target only after `configure()` (main.cpp:937-952). The source needs the target to choose the default decimation. Proposal: `main()` computes the demodulator target rate once, before `configure()`, and hands it to the source.
+
+**Declarations to add to `include/Source.h`** (public, after `get_configured_frequency()` at :51; the member goes in the protected section after `m_confFreq`, :115):
+
+```cpp
+  /// Set the IF sample rate in Hz to which main() resamples the IQ stream,
+  /// that is, the demodulator input rate (384000 for FM, 48000 for the other
+  /// modulation types). Call it once, before configure(). A source may use it
+  /// to choose a default sample rate; a source that does not need it ignores
+  /// it, and its behavior is unchanged.
+  void set_target_rate(double hz) { m_target_rate = hz; }
+
+  /// Return the target IF rate in Hz given to set_target_rate(), or 0.0 if
+  /// it was never set. 0.0 means that the caller expresses no preference.
+  double get_target_rate() const { return m_target_rate; }
+
+protected:
+  double m_target_rate = 0.0;
+```
+
+Choices:
+
+- **Type `double`.** The decoder constants are `static constexpr double` (`FmDecoder::sample_rate_if`, `NbfmDecoder::internal_rate_pcm`, `AmDecoder::internal_rate_pcm`; main.cpp:899-901) and `ifrate`, `demodulator_rate` are `double` (main.cpp:889, 962). A `double` needs no conversion and no narrowing; 384000 and 48000 are exact. `get_sample_rate()` stays `uint32_t` because it reports a device rate, a different quantity.
+- **Non-virtual setter and getter.** The setter only stores a value, and a source reads it later in `configure()`. A virtual hook would allow reaction at set time, which no source needs, and would force a decision on every subclass.
+- **Default 0.0 means "no preference".** `SpyServerSource` treats 0.0 as 384000 so that a caller that never sets it still gets a usable FM default.
+- No setter validation; values are the decoder constants.
+
+**`main.cpp` change.** `modtype` is parsed at main.cpp:696-716, well before `configure()` (:876). Before (the constants at :899-901 and the switch at :937-952, abbreviated):
+
+```cpp
+  // after configure() and get_sample_rate():
+  const double fm_target_rate = FmDecoder::sample_rate_if;
+  const double am_target_rate = AmDecoder::internal_rate_pcm;
+  const double nbfm_target_rate = NbfmDecoder::internal_rate_pcm;
+  ...
+  switch (modtype) {
+  case ModType::FM:   if_decimation_ratio = ifrate / fm_target_rate;   break;
+  case ModType::NBFM: if_decimation_ratio = ifrate / nbfm_target_rate; break;
+  case ModType::AM: case ModType::DSB: case ModType::USB:
+  case ModType::LSB: case ModType::CW:  case ModType::WSPR:
+                      if_decimation_ratio = ifrate / am_target_rate;   break;
+  }
+```
+
+After:
+
+```cpp
+  // File scope, near the other static helpers (exhaustive switch, no default,
+  // so a new ModType triggers a compiler warning):
+  static double demodulator_target_rate(ModType modtype) {
+    switch (modtype) {
+    case ModType::FM:   return FmDecoder::sample_rate_if;
+    case ModType::NBFM: return NbfmDecoder::internal_rate_pcm;
+    case ModType::AM: case ModType::DSB: case ModType::USB:
+    case ModType::LSB: case ModType::CW:  case ModType::WSPR:
+                        return AmDecoder::internal_rate_pcm;
+    }
+    return 0.0; // unreachable
+  }
+
+  // In main(), before configure() (about main.cpp:875):
+  const double target_rate = demodulator_target_rate(modtype);
+  up_srcsdr->set_target_rate(target_rate);
+  if (!up_srcsdr->configure(config_str)) { ... }
+
+  // Replaces the three constants and the switch at :899-901 and :937-952:
+  if_decimation_ratio = ifrate / target_rate;
+```
+
+The remaining code (`demodulator_rate = ifrate / if_decimation_ratio` at :962, the 64x check at :970, `IfResampler` at :1016) is unchanged and uses the same value, so the constants appear once. Check before committing that nothing else uses the removed `*_target_rate` locals (a grep shows uses only at :899-901 and :940-951).
+
+**Existing sources.** `RtlSdrSource`, `AirspySource`, `AirspyHFSource` and `FileSource` neither call `get_target_rate()` nor override anything, so they compile unchanged and behave identically. The commit is verified by running a `filesource` decode in each modulation mode before and after and comparing the printed `IF sample rate`, `IF decimation` and `Demodulator rate` lines and the audio output.
+
+**Alternatives considered.**
+
+| Alternative | Problem |
+| --- | --- |
+| Pass the target as an argument: `configure(const std::string &, double target)` | Changes the pure virtual `configure()` and every existing source and its private overloads (AirspyHFSource has a second private `configure`); all of them would ignore the argument. Larger diff with no benefit for them |
+| A `mode=fm\|nbfm\|am` key in the `-c` string | The user must repeat the modulation already given with `-m`; the two can disagree; each source would have to parse it |
+| **Proposal: `set_target_rate()` on `Source`** | Two small additive members; one call site in `main.cpp`; `-m` stays the single source of truth; existing sources untouched |
+
+### 5.5 Decimation choice and low rates
+
+There is no refusal because of a low rate. `IfResampler` upsamples any rate up to the 64x limit.
+
+Selection algorithm in `choose_decimation()`:
+
+```
+target = get_target_rate()       (0.0 -> 384000)
+lo = MinimumIQDecimation
+hi = DecimationStageCount - 1    (inclusive or exclusive bound to verify, section 2.7 item 4)
+if lo > hi: error ("server reports inconsistent decimation limits")
+above = { n in [lo, hi] : (MaximumSampleRate >> n) >= target }
+
+automatic (neither srate= nor decimation= given):
+    if above is not empty: n = max(above)       // largest stage with rate >= target
+    else:                  n = lo               // highest allowed rate; warn (below)
+
+explicit (decimation=n, or srate= converted to n); takes priority over automatic:
+    n must be in [lo, hi] and srate must equal MaximumSampleRate >> n;
+        else error listing the valid rates (below)
+    if rate(n) < target: warn (below)           // accepted, not an error
+```
+
+Rules, summarized:
+
+1. Default (no `srate=` or `decimation=`): the automatic choice. It never picks a rate below the target when a stage at or above it exists.
+2. If the server's limits (`MinimumIQDecimation`, `DecimationStageCount`) leave no stage at or above the target, the highest allowed rate (stage `lo`) is used and `configure()` prints: `WARNING: IQ rate {rate} Hz is below the {target} Hz demodulator rate; the IQ bandwidth is narrower than the demodulator expects and IfResampler will upsample`. An example is the Airspy Mini stage 4 (375 kHz) in FM mode when the server's `MinimumIQDecimation` leaves nothing higher; 375 to 384 kHz is a ratio of 1.024.
+3. An explicit `srate=` or `decimation=` takes priority over the automatic choice. It is always accepted when it is a valid stage: `n` within `[MinimumIQDecimation, DecimationStageCount - 1]`, and `srate` equal to `MaximumSampleRate >> n`. If its rate is below the target, the same warning as in rule 2 is printed and the program continues. This is the override; there is no separate `force` key.
+4. An invalid explicit value is a `configure()` error. The message lists the valid stages and rates, for example `SpyServer: srate=500000 is not valid; valid rates (Hz): 768000, 384000, 192000` (the list respects `MinimumIQDecimation`). `srate=list` prints the same list.
+5. An explicit rate above the target is accepted without a warning; it costs only CPU in the resampler.
+
+**64x limit.** `main.cpp:966-976` exits with `ERROR: IF sample rate ... is too low for demodulator rate ...` when `demodulator_rate / ifrate > 64`. That is `ifrate` below 6000 Hz for FM or below 750 Hz for the 48 kHz modes, which no listed server device reaches unless the user gives an explicit tiny `srate=`. The check runs after `configure()` and before `start()`: the source has connected and sent its settings but not `STREAMING_ENABLED`. `main()` calls `exit(1)` and the operating system closes the socket, so the server sees an ordinary disconnect. The source does not duplicate the check.
+
+**Quality cost of upsampling for FM.** Upsampling adds no information; the IQ passband stays at plus or minus half the delivered rate. At 192 kHz complex the passband is +-96 kHz. Stereo plus RDS needs about +-130 kHz by Carson's rule (2 x (75 kHz deviation + 57 kHz subcarrier) = 264 kHz), so the outer edges of the signal are cut. Mono reception stays close to normal (2 x (75 + 15) = 180 kHz, +-90 kHz); stereo separation, RDS and strong-signal peaks degrade. The program still runs. For the 48 kHz modes the same applies to wide signals: an IQ rate of 24 kHz would cut an AM signal of +-9 kHz less than it cuts NBFM +-20 kHz.
+
+### 5.6 Decimation stages per server device type
+
+Rates below use **assumed** typical `MaximumSampleRate` values (to verify against `DEVICE_INFO` from real servers): Airspy R2 10 000 000; Airspy Mini 6 000 000; Airspy HF+ 768 000; RTL-SDR depends on the server configuration (2 560 000 and 3 200 000 shown). Stage `n` gives `MaximumSampleRate >> n`. "FM" columns mean rate at or above 384 kHz; "48k" columns mean at or above 48 kHz. The default is the largest stage in the range. All stages are further limited by `MinimumIQDecimation` and `DecimationStageCount`.
+
+| Device (max rate) | Rates by stage n | FM stages (>= 384 kHz) | FM default | 48k stages (>= 48 kHz) | 48k default |
+| --- | --- | --- | --- | --- | --- |
+| Airspy R2 (10 MHz) | 0: 10 000 000; 1: 5 000 000; 2: 2 500 000; 3: 1 250 000; 4: 625 000; 5: 312 500; 6: 156 250; 7: 78 125; 8: 39 062 | 0-4 | 4 (625 000) | 0-7 | 7 (78 125) |
+| Airspy Mini (6 MHz) | 0: 6 000 000; 1: 3 000 000; 2: 1 500 000; 3: 750 000; 4: 375 000; 5: 187 500; 6: 93 750; 7: 46 875 | 0-3 | 3 (750 000) | 0-6 | 6 (93 750) |
+| Airspy HF+ (768 kHz) | 0: 768 000; 1: 384 000; 2: 192 000; 3: 96 000; 4: 48 000; 5: 24 000 | 0-1 | 1 (384 000, bypasses resampler) | 0-4 | 4 (48 000, bypasses resampler) |
+| RTL-SDR (2.56 MHz) | 0: 2 560 000; 1: 1 280 000; 2: 640 000; 3: 320 000; 4: 160 000; 5: 80 000; 6: 40 000 | 0-2 | 2 (640 000) | 0-5 | 5 (80 000) |
+| RTL-SDR (3.2 MHz) | 0: 3 200 000; 1: 1 600 000; 2: 800 000; 3: 400 000; 4: 200 000; 5: 100 000; 6: 50 000; 7: 25 000 | 0-3 | 3 (400 000) | 0-6 | 6 (50 000) |
+
+Fallback when the server's `MinimumIQDecimation` (m) leaves no stage at or above the target. The source uses stage `m`, prints the warning of section 5.5, and `IfResampler` upsamples. Examples in FM mode (target 384 kHz):
+
+| Device | m | IQ rate used | Upsampling ratio to 384 kHz | IQ passband |
+| --- | --- | --- | --- | --- |
+| Airspy HF+ | 2 | 192 000 | 2.0 | +-96 kHz |
+| Airspy HF+ | 3 | 96 000 | 4.0 | +-48 kHz |
+| Airspy Mini | 4 | 375 000 | 1.024 | +-187 kHz |
+| Airspy Mini | 5 | 187 500 | 2.048 | +-94 kHz |
+| Airspy R2 | 6 | 156 250 | 2.458 | +-78 kHz |
+| RTL-SDR (2.56 MHz) | 4 | 160 000 | 2.4 | +-80 kHz |
+
+Observations:
+
+- Airspy Mini, FM, no server limit: the default is stage 3 (750 kHz), because stage 3 is at or above the target. An explicit `decimation=4` (375 kHz) is accepted with the warning; it halves the network rate for a ratio of only 1.024.
+- Airspy Mini with `MinimumIQDecimation >= 4`: 375 kHz (stage 4) is used with a warning; this is the case the user's answer 4 resolves.
+- HF+ with `MinimumIQDecimation = 2` in FM mode: 192 kHz is used with a warning; mono works, stereo and RDS are degraded (section 5.5).
+- For the 48 kHz modes, a server limit rarely matters, because rates at or above 48 kHz exist on every device in the table. A default at only slightly above 48 kHz (HF+ at 48 000 Hz) sits close to the server filter's Nyquist edge. AM and NBFM use a bandwidth of at most about +-20 kHz (README filter list), which is inside 24 kHz but close for NBFM `wide`. If this matters in testing, use `srate=96000` (HF+ stage 3); this is above the target and prints no warning.
+
+### 5.7 Frequency stability, block rate, and CPU
+
+- Block period for a 384 kHz stream with 2048-sample blocks is 5.3 ms; at the R2 default of 625 kHz the derived block is 4096 samples (6.6 ms).
+- `main.cpp:903-923` has no `DevType::SpyServer` case in its `if_blocksize` switch; without one `if_blocksize` is uninitialized. Add `case DevType::SpyServer: if_blocksize = 2048;`. It only sets the status line refresh interval (`stat_rate`, main.cpp:922-924). With a different derived `blklen` the refresh interval differs somewhat from the other sources; this is cosmetic.
+
+## 6. Buffering and real-time behavior
+
+- The server has no flow control. If the client reads too slowly, the TCP window closes, and the server discards data (the sequence number gap). The receive thread must never block on anything but the socket.
+- The only push path is `DataBuffer::push()` (include/DataBuffer.h:68-93). It takes a short lock, never waits, and drops the oldest block beyond 1024 blocks (about 8 MB at 2048 samples, 64 MB at 16384). The receive thread therefore stays fast; overflow shows in the existing "DataBuffer: queue overflow" message and the drop summary.
+- Conversion cost: about 1 to 2 ns per component; at 625 kHz it is under 1 percent of a core.
+- Memory: one reused `m_body` buffer (up to 1 MiB), one `m_pending` vector, and the 64 KiB read-ahead. No per-message allocation except the pushed block, which is moved out.
+- Push size: `m_block_length` samples (section 3.4). Pushing per message instead would give variable-size blocks, which `main.cpp:1166-1175` does not expect.
+- Latency: network latency, plus server-side buffering (unknown), plus the kernel buffer (about 250 ms worst case when the reader stalls), plus up to one block (5 to 10 ms), plus the resampler's 0.7 ms group delay (include/IfResampler.h:33-37). In steady state the kernel buffer stays near empty and latency is network RTT plus a few blocks. Report this in README as "network dependent".
+- Receive thread priority: no special handling beyond `--realtime` (macOS) through `ProducerPolicy`; it is a plain blocking thread.
+- Drop accounting: `m_dropped_samples` receives the estimate from sequence gaps. Lost samples inside the server are not visible to the client beyond gaps.
+
+## 7. Changes needed outside the new files
+
+New files (design only; not created now): `include/SpyServerProtocol.h`, `include/TcpClient.h`, `sfmbase/TcpClient.cpp`, `include/SpyServerSource.h`, `sfmbase/SpyServerSource.cpp`.
+
+| File | Change |
+| --- | --- |
+| `include/SoftFM.h:48` | Add `SpyServer` to `enum class DevType`. |
+| `include/Source.h` | Add `set_target_rate(double)`, `get_target_rate()` and `m_target_rate` (section 5.4). No other change; `is_low_if()`, `error()` and `dropped_samples()` already suffice. |
+| `main.cpp` includes (about :41-55) | `#include "SpyServerSource.h"`. |
+| `main.cpp` usage text (:84-90, after the Airspy HF section :199-209) | Add `- spyserver: Airspy SpyServer (IQ over TCP)` to the `-t` list and a "Configuration options for SpyServer" block. |
+| `main.cpp:254-300` `get_device()` | Add `DevType::SpyServer` cases in both switches (names; construction). |
+| `main.cpp:680-692` | Parse `-t spyserver`; update the error text listing the types. |
+| `main.cpp` :876 and :899-901, :937-952 | Add `demodulator_target_rate(ModType)`; call it once before `configure()` and call `set_target_rate()`; replace the three `*_target_rate` constants and the `switch` with `if_decimation_ratio = ifrate / target_rate`. Own commit (section 9, step 1); behavior of the existing sources does not change. |
+| `main.cpp:903-921` | Add the `if_blocksize` case (section 5.7). |
+| `main.cpp` after `stop()` (about :1443) | Print the source error if `!(*up_srcsdr)` (section 3.7). |
+| `CMakeLists.txt:237-258, 260-290` | Add `sfmbase/SpyServerSource.cpp`, `sfmbase/TcpClient.cpp` to `sfmbase_SOURCES`; the four headers to `sfmbase_HEADERS`. No new link libraries (BSD sockets are in libc on macOS and Linux). Run `cmake-format -i CMakeLists.txt`. |
+| `README.md` (:23, :140, after :222) | Add SpyServer to the supported frontends and to the `-t` description; add a "SpyServer configuration options" section with the keys of section 4; note that there is no authentication or encryption, and that the IQ stream is network-bandwidth dependent. |
+| `CHANGES.md` | Add the feature, the `CanControl`/`MinimumIQDecimation` limits, and the "no reconnect" known limitation. |
+| `.claude/skills/architecture/SKILL.md` | Add `SpyServerSource` to the source list in the signal flow, and `is_low_if()` note. |
+
+Run clang-format on all new and changed C++ files (CONTRIBUTING.md: `clang-format -i main.cpp include/*.h sfmbase/*.cpp`). CLAUDE.md constraint: do not touch `OPTIMIZATION_FLAGS` (no `-ffast-math`).
+
+## 8. Test plan
+
+The repository has no automated tests (CLAUDE.md "Testing"); verification is by running the binary. This plan keeps that convention and adds a fake server kept outside the build.
+
+### 8.1 Fake SpyServer (Python, scratch directory, not committed)
+
+Decided (2026-12-08): the fake server stays out of the repository. It lives in a scratch directory on the developer's machine, is not added to git, and is not mentioned in README.md. The test procedure is recorded only in this memo.
+
+A single-file script, `fake_spyserver.py`, using only `socket`, `struct`, `threading`, `time`, and `wave` or `numpy` (via the python-expert and numpy-expert agents, per the memory notes). Behavior:
+
+1. Listen on a loopback port (default 5555, configurable); accept one client at a time, or several for the multiple-client test.
+2. Read the 8-byte command header and body; require HELLO first and print the protocol version and client name.
+3. Send DEVICE_INFO (48 bytes) and CLIENT_SYNC (36 bytes) with command-line selectable values: device type, `MaximumSampleRate`, `DecimationStageCount`, `MinimumIQDecimation`, `ForcedIQFormat`, `CanControl`, window limits.
+4. Record SET_SETTING values and print them. Optionally echo a CLIENT_SYNC after each frequency change.
+5. After `STREAMING_ENABLED=1`, send IQ messages with a 20-byte header, correct sequence numbers, chosen format, and a chosen message size, paced in real time at `MaximumSampleRate >> decimation` (using a monotonic clock).
+6. IQ source: a synthetic FM signal (carrier plus a tone, stereo pilot optional), or a replay of a file from `test-files/` (for example `test-files/interfm-20260724102822z-iq.wav`) resampled to the requested rate, so the audio can be compared against `-t filesource` decoding of the same file.
+7. Fault injection flags: `--chunk N` (split every send into N-byte pieces), `--coalesce` (concatenate several messages per `send`), `--drop-every K` (skip sequence numbers), `--close-after S` (close the socket), `--stall S` (stop sending without closing), `--send-sync-at S` (CLIENT_SYNC mid-stream with a moved center frequency), `--bad-version`, `--oversize-body`.
+
+### 8.2 Test cases without hardware
+
+| Case | Expected result |
+| --- | --- |
+| Normal FM run, HF+ profile, int16, decimation default | Stream starts; `IF sample rate: 384000`; resampler bypassed; audio decodes; `stat_rate` printed |
+| Same with R2 profile (10 MHz) | default stage 4, rate 625 000; audio identical in character |
+| Each of `format=uint8`, `int16`, `int24`, `float` | The fake's log shows the matching `IQ_FORMAT` value (1, 2, 3, 4); same audio level within quantization error; scale check with a full-scale test tone |
+| `format=auto` with the HF+ profile, then the R2 profile | `IQ_FORMAT` = 2 (int16) since `a40579f`; 4 (float) before |
+| `format=auto` with the RTL-SDR profile | `IQ_FORMAT` = 1 (uint8) |
+| `ForcedIQFormat=2` with `format=auto`; with `format=float` | int16 used; with the explicit float, a warning that the server forces int16 |
+| `ForcedIQFormat=5` (DINT4) | Error: not an IQ format |
+| Fake sends int16 messages although float was requested | One notice; audio decodes by message type |
+| `format=auto`, fake sends no IQ data | Idle timeout error with the hint `format=int24`, `int16`, `uint8` |
+| Partial messages (`--chunk 1`, `--chunk 7`) | No error, identical audio; checks `read_exact` |
+| Coalesced messages (`--coalesce`) | No error, identical audio |
+| Sequence gaps (`--drop-every 100`) | One notice per episode; exit summary shows a nonzero dropped count |
+| Server closes (`--close-after 3`) | Main loop ends; `ERROR: source: ...` printed; no hang; exit within 1 s |
+| Server stalls (`--stall 20`) | Idle timeout error after 5 s |
+| `CanControl=0` with `gain=3` | Warning, gain not sent (confirmed from the fake's log) |
+| `CanControl=0`, `freq` outside the window | Error with the allowed range; no SET_SETTING sent |
+| `MinimumIQDecimation=3` with HF+ profile in FM mode | No error; warning that 96 000 Hz is below 384 000 Hz; `IF sample rate: 96000`, decimation ratio 0.25, `IfResampler` upsamples; mono audio plays, stereo is degraded |
+| Same profile in `-m am` | Rate 48 000 Hz (stage 4, the largest allowed stage >= 48 kHz), no warning (corrected during step 4; this row said 96 000 Hz, stage 3, which contradicts sections 5.5 and 5.6) |
+| Automatic choice, Mini profile, FM, no limit | Stage 3, 750 000 Hz, no warning (a stage at or above the target exists) |
+| Automatic choice, Mini profile with `MinimumIQDecimation=4`, FM | Stage 4, 375 000 Hz, with the warning (no reachable target) |
+| Automatic choice, R2 profile, `-m am`, no limit | Stage 7, 78 125 Hz, no warning |
+| Explicit `decimation=4`, Mini profile, FM, no limit | Accepted (explicit has priority); 375 000 Hz with the warning |
+| Explicit `srate=96000`, HF+ profile, FM | Accepted; 96 000 Hz with the warning; upsampled; mono plays |
+| Explicit `srate=768000`, HF+ profile, `-m am` | Accepted without a warning; resampled down to 48 kHz |
+| Explicit `srate=500000`, HF+ profile | `configure()` error listing the valid rates |
+| Explicit `decimation=2` with `MinimumIQDecimation=3` | `configure()` error listing the valid rates and the minimum stage |
+| Explicit `decimation` above the last stage | `configure()` error |
+| `srate=` and `decimation=` that disagree | `configure()` error |
+| Profile whose only allowed rate is 5 kHz, FM | `main.cpp` exits at the 64x check before `start()`; the fake sees a disconnect with no `STREAMING_ENABLED` |
+| `-m nbfm` and `-m am` with the default decimation | Rate is the largest stage >= 48 kHz; compare against a `filesource` run for the same audio |
+| Mid-stream CLIENT_SYNC moving `IQCenterFrequency` inside the window | `IQ_FREQUENCY` re-sent; log shows it |
+| Mid-stream CLIENT_SYNC moving the window away from `freq` | Warning, stream continues |
+| `srate=list` | Lists allowed rates as the error text |
+| `srate=500000` on the HF+ profile | Error (not a `768000 >> n` rate) |
+| IPv6 loopback (`host=::1`, server bound to `::1`) and `host=localhost` | Connects |
+| Connect to a closed port; connect to an unroutable address | Error within the timeout |
+| SIGINT during streaming; SIGINT during connect | Clean exit; `stop()` joins within 1 s; no `SIGPIPE` death |
+| Oversize body, bad protocol version | Protocol error, clean exit |
+| `-d list` with `-t spyserver` | One entry |
+| `--realtime` on macOS | `wait_realtime_ready()` returns quickly, also when connect fails |
+
+Build with `-fsanitize=address,undefined` and `-fsanitize=thread` in a scratch build directory outside `build/` for the cases above.
+
+### 8.3 Real-server tests
+
+1. Airspy HF+ server: FM broadcast at the default stage (384 kHz, float); compare audio with a direct `-t airspyhf` run at the same frequency (level, stereo lock, ppm display).
+2. Airspy R2/Mini server: FM at the default stage; check CPU and network rate (about 40 Mbit/s at 625 kHz with float, 20 Mbit/s with `format=int16`).
+3. RTL-SDR server: FM and AM; check the real `MaximumSampleRate` and `DecimationStageCount`; check that `auto` selects uint8.
+4. Server with `allow_control` off: confirm `CanControl=0` handling; two simultaneous clients with different frequencies in the window.
+5. WiFi and a remote host: observe sequence gaps and the exit summary; repeat with `format=int16` and `uint8`.
+6. Capture the first exchange with a packet capture to confirm body sizes 48 and 36, and the HELLO name termination.
+7. Measure the received sample rate against the expected rate (the 5 percent check) to confirm the decimation semantics, including whether `decimation = DecimationStageCount` is accepted.
+
+**To test with a real server** (decided to defer to real hardware; these items have no answer in the protocol header):
+
+- Retuning: when `CanControl` is true, does setting `IQ_FREQUENCY` also move the device center (`DeviceCenterFrequency` in the next CLIENT_SYNC)? The result decides whether the DC spike warning (section 4) needs a more active remedy.
+- Whether `decimation = DecimationStageCount` is valid (section 2.7, item 4).
+- The `GAIN` value semantics and the `IQ_DIGITAL_GAIN` semantics (section 2.7, items 2 and 3).
+- The scale of int16, int24 and float samples, and whether all server versions accept float and int24 for each device type (items 9 and 10).
+- Whether the server drops idle connections between `configure()` and `start()` (item 6).
+- Whether the HELLO name needs a NUL terminator (item 1).
+
+## 9. Implementation plan (commit-sized steps)
+
+Commit messages follow CONTRIBUTING.md ("Target: action", short first line). Each step builds without warnings under `-Wall -Wextra`. Run clang-format and cmake-format before each commit.
+
+1. **`Source: add set_target_rate`**: `include/Source.h` (`set_target_rate`, `get_target_rate`, `m_target_rate`) and the `main.cpp` change of section 5.4 (`demodulator_target_rate()`, one call before `configure()`, removal of the three constants and the `switch`). This is its own commit, ahead of every SpyServer step, and does not change the behavior of any existing source. Check: `filesource` runs in `fm`, `nbfm` and `am` modes print the same `IF decimation` and `Demodulator rate` lines before and after. **Done: `4f49069`.** `fm`, `nbfm`, `am` and `usb` runs on `test-files/piano_iqtest.wav` gave the same rate lines and bit-identical audio.
+2. **`TcpClient: add POSIX socket client`**: `include/TcpClient.h`, `sfmbase/TcpClient.cpp`, CMake entries. Check with a scratch driver against `nc -l` or a Python echo server, `localhost`, `::1`, a closed port, and the `shutdown()` unblock. **Done: `d7be01b`** (tested with in-process servers instead of `nc`; see section 3.2, "As implemented").
+3. **`SpyServerProtocol: add constants and message codecs`**: `include/SpyServerProtocol.h` with enums, `encode_hello`, `encode_setting`, `parse_header`, `parse_device_info`, `parse_client_sync`, `load_le32`, IQ converters (`uint8`, `int16`, `int24`, `float` to `IQSample`). Checked by a scratch program with fixed byte arrays. **Done: `dab3455`.** 33 checks on fixed byte arrays pass under ASan and UBSan with clang and GCC 16, with no warnings from `-Wall -Wextra -Wpedantic -Wshadow -Wconversion`.
+   - **Names.** Everything is in `namespace spyserver` with short names: `Setting`, `MessageHeader`, `DeviceInfo`, `ClientSync`, `StreamFormat`, `MessageType`, `DeviceType`. The class sketch in section 3.3 uses global `SpyServer...` names; step 4 uses the namespace names instead.
+   - **Helpers beyond the plan.** `encode_hello(std::string_view)`, `protocol_compatible()` (compares major and minor), `body_size_ok()` (1 MiB limit), `iq_sample_size()`, `iq_body_valid()` (whole number of samples), `iq_message_type(uint32_t format)` (0 for Invalid, DINT4 or out of range), `stream_format_name()`, `device_type_name()`. `convert_iq()` writes to a caller-provided `IQSample *`, ignores trailing bytes, and converts part of a body when given an offset pointer and a smaller size.
+   - **Notes for step 4 (from the review).** Server values are untrusted. `maximum_sample_rate >> decimation` is undefined for a shift of 32 or more, so reject a `DecimationStageCount` of 32 or more and keep the decimation below it. Validate `ForcedIQFormat` with `iq_message_type(v) != 0`.
+   - **Note for step 5 (from the review).** The float path passes NaN and Inf through unchanged. Consider one scan per block for non-finite values when the float format is in use, and fail or zero the block. Check `body_size_ok()` and `iq_body_valid()` before reading or converting a body.
+4. **`SpyServerSource: connect and configure`** (includes adding `SpyServer` to `DevType` in SoftFM.h): class skeleton, configuration parsing, handshake, validation, format selection (section 2.5), automatic and explicit decimation selection with the low-rate warning (section 5.5), settings, `get_sample_rate`, `get_frequency`, `get_device_names`. `start()` returns an error stub. Check against the fake server for all handshake cases. **Done: `b6db60c`**, preceded by `51b35aa` (`TcpClient: add read_exact with a deadline`). Checked with a scratch harness and an in-process C++ fake server instead of the Python fake (76 checks under ASan and UBSan; section 8.2 rows that apply to `configure()`, plus a non-SpyServer peer, a slowly sent 1 MiB body, a missing CLIENT_SYNC, a 2 GHz maximum rate, and `dgain=`).
+   - **Deviations from the plan.**
+     - `SpyServer` is not added to `DevType` here. Adding it before main.cpp handles it would cause `-Wswitch` warnings, so it moves to step 6.
+     - `get_frequency()` returns the frequency sent in `IQ_FREQUENCY`. `configure()` does not read after sending the settings; step 5's thread updates the value from CLIENT_SYNC.
+     - The DC spike warning (section 4) moves to step 5, because it needs the CLIENT_SYNC sent after the retune.
+     - `operator bool` is `m_error.empty()`; `m_failed` comes in step 5.
+     - `dgain=` prints `WARNING: SpyServer: dgain= is not implemented; ignored`.
+     - `DecimationStageCount` is an exclusive bound. A count of 0 or above 32, or a `MinimumIQDecimation` at or above the count, is an error. Stages whose rate is 0 Hz are dropped from the top. A `MaximumSampleRate` of 0 or above 1 GHz is an error.
+     - The IQ window check is skipped when the CLIENT_SYNC maximum is 0; the device range check is skipped when the DEVICE_INFO maximum is 0. Each failing range has its own error text.
+     - An explicit `blklen=` is clamped to [1024, 65536] with a warning and is not rounded.
+     - A peer whose protocol ID has an implausible major version gets "did not answer as a SpyServer (protocol ID 0x...); check host= and port=".
+     - The handshake deadline holds for a body sent slowly: `TcpClient::read_exact()` gained an overload with an overall deadline (`51b35aa`), because the idle timeout restarts on every byte.
+   - **Known limitation.** SIGINT during `configure()` does not interrupt it: main.cpp's signal thread only sets the stop flag. The worst case is about (addresses x timeout) for connect, plus the handshake timeout, plus one timeout per setting.
+   - **Notes for step 5 (from the review).**
+     - `m_sync` is read by `print_specific_parms()`. Once the thread updates it, guard it with `m_sync_mutex`, or keep the handshake copy unchanged and add a guarded live copy. The thread's change detection starts from the handshake values.
+     - `stop()` is currently shutdown and close. Replace it with the section 3.6 order: return if there is no thread; set `m_stopping`; send `STREAMING_ENABLED=0` before `shutdown()`; `shutdown()`; join; close; move the thread error into `m_error`.
+     - Members still to add: `m_thread`, `m_failed`, `m_stopping`, `m_thread_error`, `m_sync_mutex`, the expected sequence number, the statistics counters, `m_body`, `m_pending`.
+5. **`SpyServerSource: stream IQ in a receive thread`**: `start()`, `run()`, conversion, reblocking, sequence gap accounting, `CLIENT_SYNC` handling, rate check, `stop()` teardown, `--realtime` hooks. **Done (`c285280`).**
+   - **As implemented.**
+     - `start()` checks that no thread runs and that `configure()` succeeded before it assigns `m_buf` and `m_stop_flag` (TSan found a race when the assignment came first and `start()` was called twice). It makes the producer policy (period = block length / rate), sends `STREAMING_ENABLED=1`, and starts `run()`.
+     - `run()` reads with the `timeout=` value as the idle timeout and the main stop flag as the cancel flag. IQ messages go to `handle_iq()`, CLIENT_SYNC to `handle_client_sync()`; other types are ignored. Every exit path calls `push_end()`. A Cancelled result while stopping is a normal end; Closed, Timeout, Error and protocol errors go to `fail()` (mutex-protected, sets `m_failed`); `stop()` moves the text into `m_error`.
+     - The timeout error adds "try format=int24, format=int16 or format=uint8" only when no IQ message arrived and the float format came from the automatic rule (section 2.5). Changed in `a40579f`: see the 2026-12-09 follow-up after step 7.
+     - `handle_iq()`: `iq_body_valid()` check; sequence gaps modulo 2^32 (2^31 or more is a resync), one notice per episode, `m_dropped_samples += delta x samples in this message`; one notice when the message type differs from the requested format; rate check over 2 s from the first IQ message (warning above 5 percent); conversion straight into fixed-length blocks; float NaN and Inf replaced with 0, warned once and counted.
+     - `handle_client_sync()`: stores `m_sync` under `m_sync_mutex` (also read by `print_specific_parms()`); prints a notice when a center or `CanControl` changes; updates `m_iq_frequency`; re-sends `IQ_FREQUENCY` once per change when the IQ center differs from the request and the request is inside the window, otherwise warns and keeps streaming.
+     - DC spike warning (moved here from step 4): when a center changes and the device center is within 5 kHz of the IQ center, for HF+ and RTL-SDR only. Airspy One (R2, Mini) is skipped because it samples a real IF. This choice is mine, not the user's.
+     - `stop()` follows section 3.6: `m_stopping`, producer check, best-effort `STREAMING_ENABLED=0` (100 ms), `shutdown()`, join, close, error hand-over. It prints one statistics line when there were gaps or replaced samples.
+     - `--realtime`: `apply_self()`, `mark_ready()` and `tick()` at thread start, then `tick()` at most every 100 ms. `on_callback()` is not used.
+   - **Tests.** Scratch harness with a C++ fake server that streams IQ and a consumer that pulls like main.cpp and checks every sample value: all formats, a type mismatch, 70000-sample messages, 7-byte pieces, coalesced messages, sequence gaps, server close, server stall (with and without the hint), mid-stream CLIENT_SYNC (center moved inside the window, then the window moved away), NaN, an oversize body, a partial sample, the stop flag during paced streaming, the rate check at full and half rate, `--realtime`, and lifecycle errors. All pass under ASan and UBSan (3 runs) and TSan (2 runs, no races). The step 4 harness still passes.
+   - **Test note.** With every 10th of 100 messages dropped, only 9 gaps are visible: the last dropped message has no later message to reveal it.
+   - **cpp-expert review fixes (applied before the commit).**
+     - `operator bool` checks `m_error` only. A thread failure becomes visible after `stop()`, which joins the thread and moves the message into `m_error`. Before, a failure between `start()` and main's check printed `ERROR: source: ` with an empty text.
+     - While stopping (stop() or the stop flag), any read result ends the thread without an error, because the server may close the connection at the same time.
+     - IQ_FREQUENCY resend: at most 3 in a row that the server does not follow (the count resets when the IQ center matches the request), then one warning, so that two controlling clients do not retune forever. No resend when `CanControl` is 0; a warning instead. The resend uses a 1 s write timeout, because `stop()` waits for it.
+     - A sequence difference above 1,000,000 messages is a resynchronization and is not counted.
+     - The rate check counts lost messages as received.
+     - `run()` catches exceptions from the loop (now `receive_loop()`), reports them through `fail()`, and still marks the end of the buffer.
+     - Texts: the type notice names the format, the oversize error gives the type and the limit, the DC spike offset is printed as an absolute value. `m_sync_mutex` is renamed `m_state_mutex`, since it also guards `m_thread_error`.
+     - Harness cases added for no control, a retune war, and a sequence jump. All pass under ASan/UBSan and TSan.
+6. **`main: add -t spyserver`** (includes adding `SpyServer` to `DevType` in SoftFM.h, moved from step 4): usage text, device parse, `get_device()`, `if_blocksize` case, source error print after `stop()`. **Done (`1b5821e`).**
+   - **As implemented.** After `stop()`, main prints `ERROR: source: <text>` when the source reports a failure, and exits with status 1. This applies to every source; of the existing sources only RtlSdrSource sets an error during streaming (`rtlsdr_read_async` failing without a stop request), so a normal end is unchanged. The `if_blocksize` case is 2048; it sets only the status refresh interval, since the source derives its own block length.
+   - **End-to-end test.** A standalone fake server (scratchpad `fakess/fakess.cpp`) streams a 384 kHz float IQ recording (`test-files/joakfm-20260715045930z-iq.wav`) as float IQ messages in real time, with an Airspy HF+ profile.
+     - 10 s of FM: the `-F` output of `-t spyserver -c port=...,freq=88100000,blklen=2048` is bit-identical to the first 10 s of `-t filesource -c filename=...,srate=384000,freq=88100000,blklen=2048`. No dropped blocks or samples.
+     - The server closing the stream: `ERROR: source: SpyServer: connection closed by the server`, exit status 1.
+     - SIGTERM and SIGINT during streaming: exit status 0 within about 10 ms, `STREAMING_ENABLED=0` sent, no error. A background job of a non-interactive shell starts with SIGINT ignored, so a SIGINT test from a script needs the default disposition restored first.
+     - Connection refused: `ERROR: configuration: SpyServer: cannot connect to ...`, exit status 1.
+   - **Observation.** The fake server sends 4096-sample messages and the client uses 2048-sample blocks, so two blocks arrive at once; the exit summary (`push gap ... >1.5x period`) then counts nearly every push gap as above 1.5 times the period. This reflects the message size, not a fault.
+7. **`doc: document SpyServer source`**: README.md (including the format and bitrate table of section 2.5), CHANGES.md, architecture skill update. **Done (`939fcb4`).** On 2026-12-09, `02a3224` removed the remote server test results from the CHANGES.md entry.
+   - **As implemented.** The README bandwidth table uses the rates seen on real servers instead of those of section 2.5: RTL-SDR 400 kHz (3.2 MHz / 8), Airspy HF+ 737.5 kHz (1.475 MHz / 2), and Airspy R2 625 kHz (10 MHz / 16, not observed). The README notes cover bandwidth, control, the DC spike warning, errors (no reconnect) and security (no authentication or encryption). CHANGES.md records the feature with the section 11 test results, the source error report after `stop()`, the internal `set_target_rate()` change, and the known limitations (no reconnect, no authentication, `IQ_DIGITAL_GAIN` not sent). The architecture skill does not refer to this memo, because it was in the untracked `work/` directory at the time (moved to `doc/` on 2026-12-09).
+   - **Follow-up, 2026-12-09: `SpyServerSource: default to int16 IQ format` (`a40579f`).** At the user's request: the format given with `format=` is requested first; the default is int16 instead of float; RTL-SDR unchanged (uint8); a server-forced format still wins. `m_format_auto` is replaced by `m_format_given` (format from the command line and not forced). The no-data hint applies to an explicit float or int24 and suggests `format=int16` or `format=uint8`. Usage text, README.md (format key, bandwidth note, AM rate example) and the CHANGES.md format bullet updated.
+     - Tests: srctest 81 checks (new: HF+ and R2 default int16, explicit float and uint8 on HF+, `format=auto` on HF+ and RTL-SDR); streamtest 41 checks (float-path cases now request `format=float`; new: default int16 values and `IQ_FORMAT=2`, hint for explicit float and int24, no hint for automatic or explicit int16). All pass under ASan/UBSan and TSan.
+     - cpp-expert review: code correct, no race (`m_format`, `m_format_given` written in `configure()` before the thread starts); the must-fix items were the stale README and CHANGES text, fixed before the commit; the header comment moved above the member.
+     - Real server: see section 11, "int16 default on the third server".
+8. **`SpyServerSource: add dgain option`** (deferred; not part of version 1. Do it only after the verification in section 2.7, item 3.)
+
+Step 6 is the first commit that makes the feature usable; steps 2 to 5 add code that the executable does not call until then, which keeps each commit small and reviewable.
+
+## 10. Decisions, open items and risks
+
+### Decided (2026-12-08)
+
+1. **Fake server:** kept out of the repository, in a scratch directory (section 8.1).
+2. **Retuning behavior:** whether `IQ_FREQUENCY` moves the device center when `CanControl` is true is tested later with a real server (section 8.3, "To test with a real server").
+3. **IQ format:** `format=auto|float|int24|int16|uint8`, default `auto`; preference float, int24, int16, uint8; `ForcedIQFormat` first, then uint8 for RTL-SDR, then float (section 2.5). **Revised 2026-12-09 (user, `a40579f`):** `format=` first, default int16, RTL-SDR uint8 unchanged, `ForcedIQFormat` still wins.
+4. **Low rates:** no refusal. The automatic choice is the largest stage at or above the target within the server limits. If none exists, the highest allowed rate is used with a warning, and `IfResampler` upsamples. An explicit rate below the target is also accepted with a warning (item 5). The 64x limit in main.cpp stays a hard limit (section 5.5).
+5. **Override:** the explicit `srate=` or `decimation=` key is the override. When neither is given (the default), the automatic choice applies. An explicit key has priority over the automatic choice and is always accepted when it is a valid stage, with a warning if its rate is below the target; an invalid stage is a `configure()` error that lists the valid rates. There is no `force` key. (Decided by the user, replacing the earlier interpretation of answers 4 and 5.)
+6. **Server close:** the program exits with an error for now. Reconnect is a possible future item.
+7. **Target rate handoff:** `Source::set_target_rate(double)` with `get_target_rate()`; the interface text is in section 5.4 and has its own commit (section 9, step 1). The user reviewed and accepted the interface as proposed: `double` type, non-virtual, default 0.0 meaning no preference.
+8. **Low-rate warning:** always printed when the IQ rate is below the target, including small shortfalls such as 375 kHz against 384 kHz (section 5.5).
+9. **Digital gain:** `dgain` is not implemented for now. Section 9, step 8 is deferred.
+
+### Open items
+
+None. The protocol items marked "to verify" in section 2.7 and the tests in section 8.3 still need a real server.
+
+### Future items
+
+- Automatic reconnect after a server close.
+- The `dgain` option, after its semantics are tested with a real server (section 2.7, item 3).
+- Automatic format downgrade when the server does not support the requested format (needs a way to detect rejection, since SET_SETTING has no reply). Less pressing since the default is int16 (`a40579f`).
+
+### Risks
+
+- Protocol details marked "to verify" (section 2.7), particularly the decimation bound, gain semantics and the float scale. Mitigation: the rate check and a first real-server capture before step 5 is merged.
+- The header copy was obtained through a text-processing fetch; a byte-level confirmation is recommended.
+- (Before `a40579f`; the default is now int16, half these rates.) `auto` selected float for the Airspy servers, which needs 25 to 41 Mbit/s at the default FM rates (section 2.5). A user on a weak Wi-Fi link sees sequence gaps and must set `format=int16` or `uint8`. The README must say so. If a server does not support float, the first symptom is an idle timeout; the error text names the manual fallback.
+- FM stereo and RDS quality degrade when a server limit forces an IQ rate below 384 kHz; the warning is the only indication (section 5.5).
+- Server behavior with idle connections between `configure()` and `start()` is unknown.
+- `getaddrinfo` has no timeout; a bad DNS server can delay startup. Documented, not mitigated.
+- Receive thread error reporting depends on the main.cpp change in section 3.7; without it, a server disconnect ends the program silently.
+- The resampler's `assert` on block size is the only guard on `max_input_length`; the `blklen` clamp must stay.
+- `SO_RCVBUF` clamps differ between macOS and Linux; the granted value is printed so the effect is visible.
+- Sequence-gap sample loss is an estimate (message size assumed constant).
+- The `Source::set_target_rate` commit edits `main.cpp` code shared by all sources; the before and after comparison in section 9, step 1 limits the regression risk.
+
+## 11. Test against a real SpyServer
+
+Servers: SpyServer on the local network with an Airspy HF+ Discovery or HF+. Test: broadcast FM at 82.5 MHz, audio written with `-F` to a file (no `-P`). Binary: the scratch build of `1b5821e`. The servers are named server A, server B and server C here instead of by their network addresses.
+
+### 2026-12-08: first server (server A): server does not serve clients
+
+- Command: `airspy-fmradion -t spyserver -c host=<server A>,port=5555,freq=82500000,srate=list -F /dev/null`, run nine times, then once with `srate=768000` (instead of `srate=list`) and `-F` to a file.
+- Result each time: the TCP connection opened, the client sent HELLO, and the server closed the connection without sending DEVICE_INFO or CLIENT_SYNC. The client printed `ERROR: configuration: SpyServer: DEVICE_INFO and CLIENT_SYNC not received from <server A>:5555 ... (connection closed by the server; timeout=5000 ms); check host= and port=, or the server may refuse more clients` and exited with status 1.
+- Server side (reported by the user): `usb_claim_interface error -6`, which is `LIBUSB_ERROR_BUSY`; SpyServer could not claim the HF+ Discovery.
+- Raw probe with `nc`: a HELLO with protocol version 2.0.1700 and the client name `SDR++`, and one with `airspy-fmradion`, both got no reply bytes. The client name is not the cause; the server refuses every client.
+- Conclusion: a server-side device problem, not a client fault. The client's failure handling worked as designed (a clear error, exit status 1, no hang).
+- Possible client improvement: the error text could also say that the server may have failed to open its device.
+
+### 2026-12-08: second server (server B): first successful decode
+
+Server: Airspy HF+ Discovery, SpyServer protocol 2.0.1922, maximum rate 1475000 Hz, gain index 5, control allowed.
+
+- `freq=82500000`, broadcast FM, automatic rate and format, 20 s, stopped with SIGTERM (exit status 124 from `timeout`): the source chose 737500 Hz (1475000 Hz / 2^1, decimation 1) and float, block length 4096, receive buffer 1475000 bytes. The IfResampler converts 737500 Hz to 384000 Hz (ratio 1.92057292).
+- Stereo locked (`got stereo signal`, pilot level about 0.098); IF level about -67 dB, AF level about -29 dB.
+- No sequence gaps, no dropped samples, no dropped blocks; decode blocks 3577 with one block over the period (max 7.2 ms against 5.6 ms); wake latency max 3.5 ms.
+- Audio: 19.86 s at 48 kHz stereo, peak 0.658, RMS 0.055 (sox). Saved as scratchpad `real/fm_srvB-82.5MHz.wav` for listening.
+
+Observations:
+
+- The HF+ servers (this one, and server C on 2026-12-09) report a maximum rate of 1475000 Hz, not the 768000 Hz assumed in section 8.2. With the automatic rule, FM uses 737500 Hz and AM uses 92187 Hz, both resampled. The section 8.2 tables should be revised for this case.
+- The IF level (-67 dB) is far below the -23 dB of the FileSource recordings. The FM demodulator does not depend on the level, but the AM AGC does; this may relate to `IQ_DIGITAL_GAIN`, which the source does not send (`dgain=` is not implemented).
+- With `timeout -s TERM`, main printed `Stopping by getting signal: Terminated` twice; a single `kill -TERM` printed it once. This is the signal thread receiving two signals, not a SpyServerSource issue.
+
+### 2026-12-09: third server (server C), and the second server again
+
+All three runs used the same command and binary as the 2026-12-08 run on server B: `freq=82500000`, broadcast FM, automatic rate and format, 20 s under `timeout -s TERM`.
+
+- Server C, first try: `cannot connect to <server C>:5555: Connection refused`, exit status 1, no audio. The host answered but nothing listened on the port.
+- Server B, retry: `cannot connect to <server B>:5555: Operation timed out`, exit status 1, no audio. Nothing answered; the host was off or unreachable, or a firewall dropped the connection. No other probe was sent.
+- Server C, second try: success.
+  - Server: Airspy HF+, protocol 2.0.1922, maximum rate 1475000 Hz, gain index 5 (set by the server), control allowed.
+  - The source chose 737500 Hz (1475000 Hz / 2^1) and float, block length 4096, receive buffer 1475000 bytes; the IfResampler converts 737500 Hz to 384000 Hz (ratio 1.92057292).
+  - Stereo locked (pilot level about 0.105); IF level about -35.5 dB, AF level about -14 to -16 dB.
+  - No sequence gaps, no dropped samples, no dropped blocks; decode blocks 3580 with one block over the period (max 7.7 ms against 5.6 ms); wake latency max 0.1 ms.
+  - Audio: 19.88 s at 48 kHz stereo, peak 0.557, RMS 0.079 (sox). Saved as scratchpad `real/fm_srvC-82.5MHz.wav`; log `real/fm_srvC-2.log`.
+
+Observations:
+
+- The IF level on this server (-35.5 dB) is about 32 dB higher than on server B (-67 dB) at the same frequency, gain index and rate. The client sends the same settings to both, so the difference is on the server side (antenna, or the server's own gain or digital gain setting). This weakens the guess in the previous entry that the low level comes from `IQ_DIGITAL_GAIN`.
+- `Stopping by getting signal: Terminated` was printed twice again under `timeout -s TERM`.
+- The connection errors are reported as configuration errors with exit status 1, as designed.
+
+### 2026-12-09: AM on the third server (server C)
+
+Both runs: `-m am`, automatic rate and format, 20 s under `timeout -s TERM` (exit status 124), audio to a file. The source chose 92187 Hz (1475000 Hz / 2^4, decimation 4) and float, block length 1024, receive buffer 262144 bytes; the IfResampler converts 92187 Hz to 48000 Hz (ratio 1.9205625). Gain index 5 (set by the server). These are the first AM runs on a server that streams data.
+
+- `freq=810000` (medium wave): IF level about -60 dB (between -60.8 and -58.5 dB after the start), AGC settled at about +60 dB, AF level about -9 dB. No sequence gaps, no dropped samples, no dropped blocks; decode blocks 1790, none over the 11.1 ms period (max 1.5 ms); wake latency max 0.4 ms. Audio: 19.88 s at 48 kHz mono, peak 0.488, RMS 0.129 (sox). Saved as scratchpad `real/am_srvC-810kHz.wav`; log `real/am_srvC-810k.log`.
+- `freq=6055000` (shortwave): IF level between about -91 and -67 dB, mostly -70 to -75 dB (fading); the AGC followed it between about +67 and +84 dB; AF level about -10 to -13 dB. No sequence gaps, no dropped samples, no dropped blocks; decode blocks 1790, none over the period (max 1.9 ms); wake latency max 0.1 ms. Audio: 19.88 s at 48 kHz mono, peak 0.712, RMS 0.118 (sox). Saved as scratchpad `real/am_srvC-6055kHz.wav`; log `real/am_srvC-6055k.log`.
+
+Observations:
+
+- The AM AGC works with the HF+ server levels of -60 to -91 dB without `IQ_DIGITAL_GAIN`; its gain stays well inside its range.
+- Whether the audio is a station or noise was not checked by listening at the time of writing.
+- `Stopping by getting signal: Terminated` was printed once in the 810 kHz run and twice in the 6055 kHz run, both under `timeout -s TERM`. The count varies between runs.
+
+### 2026-12-09: NBFM on the third server (server C)
+
+`-m nbfm`, `freq=147880000`, automatic rate and format, 20 s under `timeout -s TERM` (exit status 124), audio to a file. The source chose 92187 Hz (1475000 Hz / 2^4, decimation 4) and float, block length 1024, receive buffer 262144 bytes; the IfResampler converts 92187 Hz to 48000 Hz (ratio 1.9205625). Gain index 5 (set by the server). This is the first NBFM run on a server that streams data.
+
+- IF level steady at about -78 dB from about 2 s on, AF level steady at about -10 dB, ppm settled at about -0.30.
+- No sequence gaps, no dropped samples, no dropped blocks; decode blocks 1789, none over the 11.1 ms period (max 1.5 ms); wake latency max 0.3 ms.
+- Audio: 19.87 s at 48 kHz mono, peak 0.465, RMS 0.113 (sox). Saved as scratchpad `real/nbfm_srvC-147.88MHz.wav`; log `real/nbfm_srvC-147.88M.log`.
+
+Observations:
+
+- The steady IF and AF levels may mean receiver noise only, with no station on the air; not yet checked by listening. The stream, rate selection, resampling and demodulator path work for NBFM either way.
+- `Stopping by getting signal: Terminated` was printed twice.
+
+### 2026-12-09: USB on the third server (server C)
+
+`-m usb`, `freq=6115000`, automatic rate and format, 20 s under `timeout -s TERM` (exit status 124), audio to a file. The source chose 92187 Hz (1475000 Hz / 2^4, decimation 4) and float, block length 1024, receive buffer 262144 bytes; the IfResampler converts 92187 Hz to 48000 Hz (ratio 1.9205625). Gain index 5 (set by the server). This is the first SSB run on a server that streams data.
+
+- IF level between about -92 and -76 dB after the start, often -80 to -90 dB; the AGC followed it between about +79 and +90 dB; AF level about -10 dB.
+- No sequence gaps, no dropped samples, no dropped blocks; decode blocks 1790, none over the 11.1 ms period (max 3.6 ms); wake latency max 0.2 ms.
+- Audio: 19.88 s at 48 kHz mono, peak 0.504, RMS 0.111 (sox). Saved as scratchpad `real/usb_srvC-6115kHz.wav`; log `real/usb_srvC-6115k.log`.
+
+Observations:
+
+- Not yet checked by listening (station or noise).
+- The startup output prints `AM demodulator deemphasis: 100 [µs]` for USB. This comes from the existing mode setup in `main.cpp`, not from SpyServerSource.
+- `Stopping by getting signal: Terminated` was printed twice.
+
+### 2026-12-09: LSB on the third server (server C)
+
+Both runs: `-m lsb`, automatic rate and format, 20 s under `timeout -s TERM`, audio to a file.
+
+- `freq=594000`: refused before streaming with `ERROR: configuration: SpyServer: freq=594000 is outside the server's IQ center frequency range 635000 to 1699365000 Hz`, exit status 1, no audio. The client sent no `IQ_FREQUENCY` and no `STREAMING_ENABLED`. The range is reported by the server; the client check worked as designed. The range is symmetric (635 kHz above 0 Hz and 635 kHz below 1.7 GHz), so the server seems to keep the center 635 kHz away from its tuning limits; the reason is not known. Whether the server would clamp or reject `IQ_FREQUENCY=594000` was not tested.
+- `freq=954000`: success (exit status 124 from `timeout`). The source chose 92187 Hz (1475000 Hz / 2^4, decimation 4) and float, block length 1024, receive buffer 262144 bytes; the IfResampler converts 92187 Hz to 48000 Hz (ratio 1.9205625). Gain index 5 (set by the server). This is the first LSB run on a server that streams data.
+  - IF level between about -90 and -75 dB after the start, mostly -77 to -79 dB; the AGC followed it between about +76 and +80 dB; AF level about -10 to -11 dB.
+  - No sequence gaps, no dropped samples, no dropped blocks; decode blocks 1790, none over the 11.1 ms period (max 2.5 ms); wake latency max 0.4 ms.
+  - Audio: 19.88 s at 48 kHz mono, peak 0.638, RMS 0.107 (sox). Saved as scratchpad `real/lsb_srvC-954kHz.wav`; log `real/lsb_srvC-954k.log`.
+
+Observations:
+
+- The IF level is about 17 dB below the AM run at 810 kHz. This is expected if 954 kHz carries an AM station, since the LSB filter passes one sideband without the carrier. Not yet checked by listening (station or noise).
+- The startup output again prints `AM demodulator deemphasis: 100 [µs]` (existing `main.cpp` mode setup). `Stopping by getting signal: Terminated` was printed twice.
+
+### 2026-12-09: int16 default on the third server (server C)
+
+Binary: the scratch build with the `a40579f` change. `freq=82500000`, broadcast FM, automatic rate and format, 20 s under `timeout -s TERM` (exit status 124), audio to a file. Run twice.
+
+- The server now reports a maximum rate of 512000 Hz (earlier runs the same day: 1475000 Hz), so its sample rate setting was changed between runs. The source chose 512000 Hz (512000 Hz / 2^0, decimation 0) and int16, block length 4096, receive buffer 512000 bytes; the IfResampler converts 512000 Hz to 384000 Hz (ratio 1.33333333).
+- First run: stereo locked (pilot about 0.104); IF level about -35 dB, AF level about -10 dB. No sequence gaps, no dropped samples, no dropped blocks; decode blocks 2456, none over the 8.0 ms period (max 5.2 ms); wake latency max 0.7 ms. Audio: 19.64 s at 48 kHz stereo, peak 0.585, RMS 0.110 (sox). Saved as scratchpad `real/fm_srvC-int16-82.5MHz.wav`; log `real/fm_srvC-int16.log`.
+- In the first run the exit summary showed `DataBuffer queue=30 max=30` and a backlog maximum age of 37.9 ms: 30 blocks (about 240 ms) were left in the queue at the end, which matches the audio being about 0.24 s shorter than 20 s. The cause is not known.
+- Second run: `DataBuffer queue=0 max=2`, backlog maximum age 5.0 ms, decode blocks 2485 with 2 over the period (max 9.5 ms), wake latency max 1.6 ms, no gaps or drops; audio 19.87 s. Log `real/fm_srvC-int16-2.log`.
+
+Observations:
+
+- int16 streams and decodes on a real HF+ server; the IF level (-35 dB) matches the float run on the same server, so the int16 scale (`v / 32768`) agrees with float.
+- The 30-block queue in the first run did not repeat in the second run. See "queue build-up check" below: not reproduced in 35 further runs.
+
+### 2026-12-09: queue build-up check (third server, FM 82.5 MHz, int16)
+
+Follow-up to the `DataBuffer queue=30 max=30` seen in the first int16 run above. Same command and binary (512000 Hz int16, block 4096, 8.0 ms period), audio to a file under `/private/tmp`.
+
+Analysis of the first run:
+
+- The source delivered every block: 2456 decoded plus 30 left in the queue is 2486, the count of a normal 20 s run. Push gap max 16.6 ms; no sequence gaps, no dropped samples.
+- The decoder stopped pulling near the end. No pulled block waited more than 37.9 ms (backlog max age), so a pause earlier in the run is excluded: a later pull would have shown its age. The pause was in the last ~240 ms, and the 30 blocks pushed during it were never pulled.
+- The shutdown order is not the cause: the receive thread (`read_exact()` checks the cancel flag on every pass) and the decode loop stop on the same `stop_flag`, so the queue cannot grow after the signal.
+- The decode time in the summary (max 5.2 ms) is measured before `audio_output->write()`. With `-F`, that write is a synchronous file write in the decode thread, so a stall there does not appear in any statistic. A slow file write or the thread not being scheduled is the most likely cause; the summary has no data to tell which.
+
+Repeats:
+
+- Five 20 s runs: queue 0 at the end in all five (max 2 to 4). One of them decoded 2453 blocks instead of 2486 with an empty queue, no gaps and no drops: a different and harmless effect; streaming probably started about 0.26 s later within the fixed 20 s `timeout`.
+- Thirty 5 s runs writing to a file: queue 0 at the end in all thirty (max 2 or 3), 607 to 611 decode blocks.
+- Earlier logs (18 runs on 2026-12-08 and 2026-12-09, every server and mode): only the one run showed it.
+- The planned comparison with `-F /dev/null` was skipped, since the file runs did not reproduce it.
+
+Conclusion: not reproduced in 35 further runs; not a SpyServerSource fault. A possible main.cpp change (not made): time `audio_output->write()` and report its maximum in the exit summary, so that a later occurrence can be explained. Logs: scratchpad `qtest/`.
