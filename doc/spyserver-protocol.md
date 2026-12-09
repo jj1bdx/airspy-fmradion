@@ -6,7 +6,7 @@ Dec 8, 2026 · @Kenji Rikitake
 
 SpyServer is Airspy's closed-source IQ streaming server. It serves Airspy R2/Mini, Airspy HF+ and RTL-SDR hardware to SDR# and compatible clients over one TCP connection, port 5555 by default.
 
-Airspy publishes no formal specification. The de facto definition is a C header, `spyserver_protocol.h`, copied into several open-source clients (see References). This document follows that header and the behaviour of the SDR++ client. Check exact constant values against the header rather than treating this text as authoritative.
+Airspy publishes no formal specification. The de facto definition is a C header, `spyserver_protocol.h`, copied into several open-source clients (see References). This document follows that header and the behavior of the SDR++ client. Check exact constant values against the header rather than treating this text as authoritative.
 
 The protocol is binary and little-endian, and every field is a `uint32`. The client sends small commands; the server sends tagged messages, mostly sample data.
 
@@ -96,7 +96,13 @@ A session is a handshake, two server status messages, a series of settings, and 
    - none after IQ frequency, so no message confirms the IQ center.
 
    All of them arrive before the first IQ message. With control allowed, the first reply had the same window as the handshake `CLIENT_SYNC`, and again none followed IQ frequency, although the server retuned the device from 100 MHz to 810 kHz. After such a retune, the device center in the last `CLIENT_SYNC` is out of date.
-5. Data messages arrive continuously. A new `CLIENT_SYNC` arrives whenever another client retunes the hardware.
+
+   With control, the server tunes the device center to the requested IQ frequency exactly. On an Airspy HF+ server at 384000 Hz (decimation 0), the next `CLIENT_SYNC`, which came only when another client connected, reported device center = IQ center = the requested frequency. When the controlling client disconnected, the device center went back to the server's own center frequency (100 MHz on that server).
+5. Data messages arrive continuously. A new `CLIENT_SYNC` arrives when another client connects or disconnects, since control and the window change then (see "Multiple clients"), and when another client retunes the hardware.
+
+### Idle connection
+
+The server does not wait forever for `STREAMING_ENABLED`. An Airspy HF+ server (protocol 2.0.1922, 384000 Hz) kept a connection that had sent its settings but not `STREAMING_ENABLED` for at least 300 s, and had closed it by 600 s; the exact time was not measured. The close was silent: `STREAMING_ENABLED` sent after it did not fail, and the next read found the connection closed. A client should enable streaming soon after the settings.
 
 ### Sample rate
 
@@ -106,7 +112,15 @@ The decimation can be 0 to `DecimationStageCount` inclusive. On an Airspy HF+ se
 
 ### Multiple clients
 
-One device is shared by several clients. The first client controls the hardware center frequency and gain, and only if `allow_control` is enabled in `spyserver.config`.
+One device is shared by several clients. A client may control the hardware center frequency and gain only if `allow_control` is enabled in `spyserver.config`, and only one client at a time has control. A client beyond the server's maximum number of clients is closed before `DEVICE_INFO`.
+
+Observed on an Airspy HF+ server (protocol 2.0.1922, 384000 Hz, control allowed), with client 1 connected first and controlling the device at 82.5 MHz:
+
+- When client 2 connected, its handshake `CLIENT_SYNC` had `CanControl` 0 and the window around the device center set by client 1 (82335000 to 82665000 Hz: plus or minus B, with B = 165000 as defined below).
+- At the same moment client 1 received a `CLIENT_SYNC` with `CanControl` 0 and the window of its decimation 0 (its device center alone). While both were connected, neither client had control. Client 1 kept streaming at its frequency.
+- When client 2 left, client 1 received a `CLIENT_SYNC` with `CanControl` 1 again. When client 1 left first, client 2 received `CanControl` 1 and the full window; the device center stayed where client 1 had put it until client 2 retuned it.
+
+A client therefore cannot assume that control lasts: it can lose `CanControl` at any time and get it back later. Because control goes to one client only, two clients never retune the device against each other on this server version.
 
 Each client gets its own DDC slice. A client without control can still set its own `IQ_FREQUENCY`, but only within the `Min/MaxIQCenterFrequency` window from `CLIENT_SYNC`. The server does the tuning and decimation separately for each client.
 
@@ -119,7 +133,7 @@ The window depends on the client's decimation. On an Airspy HF+ server (`Maximum
 | 2 | 368750 | 476250 |
 | 3 | 184375 | 555625 |
 
-The constant 635000 is `MaximumBandwidth` / 2: that server's `DEVICE_INFO` reported `MaximumBandwidth` 1270000. With B = `MaximumBandwidth` / 2, the IQ band of a client has the half-width B x 2^-decimation, and the window keeps it inside the device band: H = B - B x 2^-decimation. The handshake `CLIENT_SYNC`, sent before the client sets a decimation, gave plus or minus B. The window narrows as the IQ rate rises; at decimation 0 the IQ center is the device center.
+The constant 635000 is `MaximumBandwidth` / 2: that server's `DEVICE_INFO` reported `MaximumBandwidth` 1270000. On the same kind of server at 384000 Hz, `MaximumBandwidth` was 330000 (B = 165000), and the windows followed the same rule (82376250 to 82623750 Hz at decimation 2 around 82.5 MHz: H = 165000 - 41250). With B = `MaximumBandwidth` / 2, the IQ band of a client has the half-width B x 2^-decimation, and the window keeps it inside the device band: H = B - B x 2^-decimation. The handshake `CLIENT_SYNC`, sent before the client sets a decimation, gave plus or minus B. The window narrows as the IQ rate rises; at decimation 0 the IQ center is the device center.
 
 With control allowed, the window is instead the whole device range, shortened at each end by the IQ half-width: at decimation 8 it was 2480 to 1699997520 Hz for a device range of 0 to 1700000000 Hz (B x 2^-8 = 2480.5 Hz). The handshake `CLIENT_SYNC` gave 635000 to 1699365000 Hz.
 
@@ -153,7 +167,9 @@ Third-party software can implement the client directly, reuse an existing implem
 - Treat each `CLIENT_SYNC` that arrives before the first IQ message as a reply to a setting. It describes an intermediate state: the window of decimation 0, or the IQ center before `IQ_FREQUENCY`. Check the requested frequency against the last one when the first IQ message arrives.
 - Respect `MinimumIQDecimation` and `ForcedIQFormat` from `DEVICE_INFO`.
 - Do not send a decimation above `DecimationStageCount`: the server ignores it and streams at the full rate.
-- Send `GAIN` or retune the device only when `CanControl` is set.
+- Send `GAIN` or retune the device only when `CanControl` is set, and read `CanControl` again in every `CLIENT_SYNC`: control is lost while another client is connected.
+- With control, assume the device center equals the requested IQ frequency: the server retunes the device without a `CLIENT_SYNC`. For a zero-IF device this puts the DC spike at the IQ center; request an offset IQ frequency and shift back in the client (as airspy-fmradion does with Fs/4).
+- Send `STREAMING_ENABLED` soon after the settings; an idle connection is closed after some minutes.
 - Accept power-of-two fractions of `MaximumSampleRate` as the IQ rate, or resample downstream.
 
 ### Licensing
