@@ -125,14 +125,18 @@ private:
   void handle_client_sync(const spyserver::ClientSync &sync,
                           const spyserver::ClientSync &prev);
   /// At the first IQ message: when control is not allowed, check freq
-  /// against the window of the last CLIENT_SYNC (prev) and check the DC
-  /// spike; with control the server may retune without a CLIENT_SYNC, so
-  /// neither is checked. Take freq as the IQ center in prev. Returns false
-  /// after a failure (passed to fail()).
+  /// against the window of the last CLIENT_SYNC (prev). Take freq as the
+  /// IQ center in prev and, with control, also as the device center: the
+  /// server retunes the device to freq without a CLIENT_SYNC. Then check
+  /// the DC spike. Returns false after a failure (passed to fail()).
   bool settle(spyserver::ClientSync &prev);
-  /// Print a warning when the DC spike of a zero-IF device falls near the
-  /// IQ center, that is, inside the audio passband.
+  /// Print a warning when the DC spike of the device falls near the IQ
+  /// center, that is, inside the audio passband. Airspy devices (R2,
+  /// Mini, HF+) are skipped.
   void warn_dc_spike(const spyserver::ClientSync &sync) const;
+  /// Print a message from the receive thread to stderr as one line; with
+  /// a status line (set_status_line()), start a new line first.
+  void print_line(const std::string &text) const;
   /// Record a failure of the receive thread (thread-safe).
   void fail(const std::string &message);
 

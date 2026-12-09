@@ -90,6 +90,11 @@ public:
     m_realtime_quiet = quiet;
   }
 
+  /// Tell the source whether main() prints a status line that ends with
+  /// '\r' (not in quiet mode). A source that prints messages while it
+  /// streams starts them on a new line then. Call before start().
+  void set_status_line(bool enable) { m_status_line = enable; }
+
   /// With --realtime, wait (at most 2 s) until the source thread has applied
   /// the policy, so that main() creates no thread meanwhile. Call it after a
   /// successful start(). Does nothing without --realtime.
@@ -130,6 +135,7 @@ protected:
   std::atomic<std::uint64_t> m_dropped_samples{0};
   bool m_realtime = false;
   bool m_realtime_quiet = false;
+  bool m_status_line = false;
   std::unique_ptr<ProducerPolicy> m_producer;
 };
 
