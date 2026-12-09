@@ -87,6 +87,13 @@ A session is a handshake, two server status messages, a series of settings, and 
    - device, IQ and FFT center frequencies
    - min/max allowed IQ and FFT center frequencies
 4. The client sends `SET_SETTING` commands: streaming mode, IQ format, IQ decimation and IQ frequency, plus FFT parameters if it wants a server-side spectrum. It sends `STREAMING_ENABLED = 1` last.
+
+   The server answers some of these settings with a `CLIENT_SYNC`. Seen on an Airspy HF+ server (protocol 2.0.1922, control not allowed) with the settings sent in the order above:
+   - one `CLIENT_SYNC` after streaming mode or IQ format, with the window of decimation 0 (the device center alone);
+   - one after IQ decimation, with the window of the new decimation;
+   - none after IQ frequency, so no message confirms the IQ center.
+
+   All of them arrive before the first IQ message.
 5. Data messages arrive continuously. A new `CLIENT_SYNC` arrives whenever another client retunes the hardware.
 
 ### Sample rate
@@ -98,6 +105,17 @@ Decimation is by powers of two, so the IQ sample rate is `MaximumSampleRate >> d
 One device is shared by several clients. The first client controls the hardware center frequency and gain, and only if `allow_control` is enabled in `spyserver.config`.
 
 Each client gets its own DDC slice. A client without control can still set its own `IQ_FREQUENCY`, but only within the `Min/MaxIQCenterFrequency` window from `CLIENT_SYNC`. The server does the tuning and decimation separately for each client.
+
+The window depends on the client's decimation. On an Airspy HF+ server (`MaximumSampleRate` 1475000 Hz, device center 100 MHz, control not allowed), the window was the device center plus or minus H, with H = 635000 x (1 - 2^-decimation) Hz:
+
+| Decimation | IQ rate (Hz) | H (Hz) |
+|---|---|---|
+| 0 | 1475000 | 0 |
+| 1 | 737500 | 317500 |
+| 2 | 368750 | 476250 |
+| 3 | 184375 | 555625 |
+
+The handshake `CLIENT_SYNC`, sent before the client sets a decimation, gave plus or minus 635000 Hz, the limit of the formula. The window narrows as the IQ rate rises; at decimation 0 the IQ center is the device center. These are four measurements on one server; the source of the constant 635000 (for example `MaximumBandwidth` in `DEVICE_INFO`) was not checked.
 
 ## FFT stream and security
 
@@ -119,6 +137,7 @@ Third-party software can implement the client directly, reuse an existing implem
 - Check only the major and minor protocol version.
 - Send every setting before `STREAMING_ENABLED = 1`.
 - Handle `CLIENT_SYNC` at any time, not only after the handshake.
+- Treat each `CLIENT_SYNC` that arrives before the first IQ message as a reply to a setting. It describes an intermediate state: the window of decimation 0, or the IQ center before `IQ_FREQUENCY`. Check the requested frequency against the last one when the first IQ message arrives.
 - Respect `MinimumIQDecimation` and `ForcedIQFormat` from `DEVICE_INFO`.
 - Send `GAIN` or retune the device only when `CanControl` is set.
 - Accept power-of-two fractions of `MaximumSampleRate` as the IQ rate, or resample downstream.
