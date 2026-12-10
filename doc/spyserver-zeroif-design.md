@@ -157,7 +157,8 @@ base rate, and no DC spike warning (section 11.2).
   rate, turn the shift off, and print a warning (see 4.6).
 - Explicit `srate=` or `decimation=`: accepted as now. If the server is
   zero IF and the rate is below `2 * target`, turn the shift off and print
-  a warning that the DC spike is at the station frequency.
+  a warning that the DC spike is at the station frequency (worded "may
+  remain at" since `ef9f311`, 2026-12-11; section 13.8).
 - The existing "below the demodulator rate" warning stays.
 
 Without rule 2, a 384000 Hz IQ stream would put an FM station at +96000 Hz.
@@ -229,7 +230,9 @@ This replaces the device-type rule of `ab86d0b`.
   center 99808000 Hz`.
 - Configure-time warnings, all printed before streaming:
   - "zero-IF server, but IQ rate {} Hz is below {} Hz; the Fs/4 shift is
-    off and the DC spike is at the station frequency";
+    off and the DC spike is at the station frequency" (since `ef9f311`,
+    2026-12-11: "... the DC spike may remain at the station frequency";
+    section 13.8);
   - "freq={} is too low for the Fs/4 shift at IQ rate {} Hz" (an error).
 
 ### 4.7 Configuration key `ifshift=`
@@ -1151,7 +1154,7 @@ This is the first test of `warn_dc_spike()` through CLIENT_SYNC on a
 real server (only the harness had covered it). All three runs decoded
 stereo with no loss. On this server the spike the warning describes is
 removed by the server (13.3), so the warning is stronger than needed
-here.
+here. The wording was softened afterward (13.8).
 
 ### 13.7 Network
 
@@ -1170,6 +1173,17 @@ this server, not a slow link.
   to 3 dB less S noise. The device itself samples at the server's
   `device_sample_rate` (1536000 Hz here) whatever the client's
   decimation.
-- **The DC spike warning text is too harsh** (user's view). It states
+- **The DC spike warning text is too harsh** (user's view). It stated
   that the spike "falls inside the audio passband", which this server
-  does not show. Rewording is a later change; not done yet.
+  does not show. Done the same day in `ef9f311` ("SpyServerSource:
+  soften the DC spike warnings", pushed), with the user's wording:
+  - "WARNING: SpyServer: the device center is {offset} Hz from the station frequency {station} Hz; the DC spike may fall inside the audio passband";
+  - "WARNING: SpyServer: zero-IF server, but IQ rate {rate} Hz is below {needed} Hz; the Fs/4 shift is off and the DC spike may remain at the station frequency".
+
+  The conditions for both warnings are unchanged. The comments next to
+  them, the README DC spike note ("the device's DC spike, unless the
+  server removes it, may then be inside the audio passband") and a
+  CHANGES.md entry (dev 20261211) match. Harness: `srctest` 133 and
+  `streamtest` 69 checks pass under ASan/UBSan and TSan (their checks
+  match "DC spike" and "the Fs/4 shift is off"). Not yet seen on a real
+  server: server D was an HF+ again, which prints neither warning.

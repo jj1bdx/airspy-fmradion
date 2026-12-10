@@ -150,6 +150,7 @@ Measured on an Airspy HF+ server (FM at 82.5 MHz, decimation 1):
 
 - `GAIN` is an index from 0 to `MaximumGainIndex` (8; `GainStageCount` was 0). Each step changes the IQ level by 6.0 dB; index 8 gives the highest level. This matches the HF+ attenuator, with index n giving (8 - n) x 6 dB of attenuation. The server reported gain 10 in `CLIENT_SYNC`, above `MaximumGainIndex`, with the same level as index 8; whether 10 means AGC is not known. The server set gain 10 again for the next client.
 - `IQ_DIGITAL_GAIN` is per client and is about 1.0 dB per unit: 0 is the same as not sending it, 10 gives +10.1 dB, and 16 gives +16.0 dB. It applies to every IQ format (float, int24, int16 and uint8 each rose by 9.6 to 10.4 dB at 10). At 20 the int16 samples clip at full scale.
+- The digital gain is evidently applied before the samples are converted to the stream format, so it matters for the narrow formats. On an Airspy HF+ server at 384000 Hz (AM rate 48000 Hz, IF about -50 dB; 2026-12-11), uint8 without digital gain lost up to 10 dB of signal-to-noise ratio against float, and 30 to 40 units recovered it; int16 lost nothing with or without the gain, because the receiver noise was above its quantization noise.
 
 ## FFT stream and security
 
