@@ -62,12 +62,14 @@ public:
   virtual std::uint32_t get_frequency() const override;
 
   /// Return false when main() must apply the Fs/4 shift ("low IF" here
-  /// means "no Fs/4 shift needed"). On a zero-IF server (an RTL-SDR, or a
-  /// base rate of 768000 Hz or higher except Airspy R2/Mini) the device's
-  /// DC spike is at the device center, which follows IQ_FREQUENCY. The
-  /// source then requests freq - Fs/4, with Fs the IQ rate, so that the
-  /// station arrives at +Fs/4 and the spike is moved away by main(). Valid
-  /// after configure(); ifshift= overrides the rule.
+  /// means "no Fs/4 shift needed"). On a zero-IF server (see
+  /// zero_if_server()) the device's DC spike is at the device center,
+  /// which follows IQ_FREQUENCY. With the shift the source requests
+  /// freq - Fs/4, with Fs the IQ rate, so that the station arrives at
+  /// +Fs/4 and the spike is moved away by main(). By default the shift is
+  /// on for zero-IF servers other than Airspy HF+ (see
+  /// auto_shift_server()). Valid after configure(); ifshift= overrides
+  /// the default.
   virtual bool is_low_if() const override { return !m_fs4_shift; }
 
   virtual void print_specific_parms() const override;
@@ -88,7 +90,7 @@ public:
   static void get_device_names(std::vector<std::string> &devices);
 
 private:
-  /// The ifshift= key: Auto follows the zero-IF rule (see is_low_if()).
+  /// The ifshift= key: Auto follows auto_shift_server() (see is_low_if()).
   enum class IfShift { Auto, On, Off };
 
   /// Values parsed from the configuration string.
@@ -125,6 +127,10 @@ private:
   /// True for a zero-IF server: an RTL-SDR, or a base rate of 768000 Hz or
   /// higher except Airspy R2/Mini (which sample a real IF).
   bool zero_if_server() const;
+  /// True when ifshift=auto turns the Fs/4 shift on: a zero-IF server
+  /// other than Airspy HF+. libairspyhf removes the DC at zero-IF rates and
+  /// leaves only a small residue, so HF+ servers get no shift by default.
+  bool auto_shift_server() const;
   /// "freq=F", or "freq=F - Fs/4 = C" with the Fs/4 shift, for messages
   /// about the requested IQ center; callers append " Hz".
   std::string request_text() const;
@@ -149,7 +155,8 @@ private:
   bool settle(spyserver::ClientSync &prev);
   /// Print a warning when the DC spike of the device (at the device
   /// center) falls near the station frequency, that is, inside the audio
-  /// passband. Low-IF servers (see zero_if_server()) are skipped.
+  /// passband. Low-IF servers (see zero_if_server()) and Airspy HF+
+  /// servers, which have no steady spike, are skipped.
   void warn_dc_spike(const spyserver::ClientSync &sync) const;
   /// Print a message from the receive thread to stderr as one line; with
   /// a status line (set_status_line()), start a new line first.
@@ -184,8 +191,9 @@ private:
   // The format came from format= on the command line, and the server does
   // not force a format.
   bool m_format_given = false;
-  // Set by configure(): the zero-IF rule, the Fs/4 shift (is_low_if()), the
-  // shift in Hz (Fs/4, or 0) and the IQ center sent in IQ_FREQUENCY.
+  // Set by configure(): the zero-IF rule (zero_if_server()), the Fs/4 shift
+  // (is_low_if()), the shift in Hz (Fs/4, or 0) and the IQ center sent in
+  // IQ_FREQUENCY.
   // Read-only once the receive thread runs.
   bool m_zero_if = false;
   bool m_fs4_shift = false;
@@ -194,7 +202,8 @@ private:
   // The lowest IQ rate for the Fs/4 shift: twice the target rate.
   double m_shift_min_rate = 0.0;
   // configure() warned (with control) that the Fs/4 shift is off on a
-  // zero-IF server; settle() then skips the same warning.
+  // zero-IF server where ifshift=auto wanted it; settle() then skips the
+  // same warning.
   bool m_shift_off_warned = false;
 
   // Receive thread state. m_state_mutex guards m_sync (written by the

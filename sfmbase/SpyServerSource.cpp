@@ -529,6 +529,11 @@ bool SpyServerSource::zero_if_server() const {
          m_info.maximum_sample_rate >= zero_if_min_base_rate;
 }
 
+bool SpyServerSource::auto_shift_server() const {
+  return zero_if_server() &&
+         static_cast<DeviceType>(m_info.device_type) != DeviceType::AirspyHF;
+}
+
 bool SpyServerSource::choose_decimation(const Settings &s) {
   double target = get_target_rate();
   if (!(target > 0.0)) {
@@ -541,8 +546,8 @@ bool SpyServerSource::choose_decimation(const Settings &s) {
   // and the station's upper side reaches Fs/2.
   m_zero_if = zero_if_server();
   m_shift_off_warned = false;
-  const bool want_shift =
-      s.ifshift == IfShift::On || (s.ifshift == IfShift::Auto && m_zero_if);
+  const bool want_shift = s.ifshift == IfShift::On ||
+                          (s.ifshift == IfShift::Auto && auto_shift_server());
   const double shift_rate = 2.0 * target;
   m_shift_min_rate = shift_rate;
   const double auto_target = want_shift ? shift_rate : target;
@@ -739,9 +744,14 @@ void SpyServerSource::print_specific_parms() const {
                  m_zero_if ? "zero-IF" : "low-IF", m_info.maximum_sample_rate,
                  m_iq_request);
   } else {
-    fmt::println(stderr,
-                 "SpyServer: {} server (base rate {} Hz); Fs/4 shift off",
-                 m_zero_if ? "zero-IF" : "low-IF", m_info.maximum_sample_rate);
+    // A zero-IF HF+ server is the only zero-IF case without the shift by
+    // default; say so, since the README describes the trade-off.
+    const bool hf_default = m_zero_if && !auto_shift_server();
+    fmt::println(
+        stderr, "SpyServer: {} server (base rate {} Hz); Fs/4 shift off{}",
+        m_zero_if ? "zero-IF" : "low-IF", m_info.maximum_sample_rate,
+        hf_default ? " (Airspy HF+: no shift by default; ifshift=on enables it)"
+                   : "");
   }
   if (m_receive_buffer > 0) {
     fmt::println(stderr, "SpyServer: socket receive buffer {} bytes",
@@ -1152,8 +1162,8 @@ bool SpyServerSource::settle(spyserver::ClientSync &prev) {
   if (prev.can_control != 0) {
     prev.device_center_frequency = requested;
   }
-  // With control and the shift off on a zero-IF server, configure()
-  // already warned that the spike is at the station frequency.
+  // With control and the Fs/4 shift wanted but off (IQ rate too low),
+  // configure() already warned that the spike is at the station frequency.
   if (prev.can_control == 0 || !m_shift_off_warned) {
     warn_dc_spike(prev);
   }
@@ -1163,8 +1173,11 @@ bool SpyServerSource::settle(spyserver::ClientSync &prev) {
 void SpyServerSource::warn_dc_spike(const spyserver::ClientSync &sync) const {
   // A low-IF server has no DC spike of note: Airspy R2 and Mini sample a
   // real IF and libairspy removes the DC before converting it to IQ; the
-  // HF+ uses a low IF below 768000 Hz.
-  if (!m_zero_if || sync.device_center_frequency == 0 ||
+  // HF+ uses a low IF below 768000 Hz. At zero-IF rates libairspyhf
+  // removes the DC and leaves only a small residue at +5 kHz, so HF+
+  // servers are skipped at every rate: the servers checked are those that
+  // get the Fs/4 shift by default (auto_shift_server()).
+  if (!auto_shift_server() || sync.device_center_frequency == 0 ||
       sync.iq_center_frequency == 0) {
     return;
   }

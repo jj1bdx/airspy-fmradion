@@ -11,7 +11,9 @@ by the user after a survey of libairspy and the Airspy firmware (section
 Real-server tests of section 7.2, items 2 and 3, an IQ spectrum check and
 local comparisons in FM and AM were done on 2026-12-10. They found no DC spike on an
 HF+ at 768000 Hz and no benefit of the shift there (section 10); whether
-to treat HF+ servers as low IF is open.
+to treat HF+ servers as low IF is open. Decided on 2026-12-10: HF+
+servers get no shift by default; plan in section 11. Implemented
+and tested on 2026-12-10 (section 11.6).
 
 ## 1. Purpose
 
@@ -134,6 +136,10 @@ Sources:
 4. **Low-IF server:** unchanged. The IQ center is `freq` and there is no
    shift. Server D at 384000 Hz and all Airspy R2/Mini servers fall here,
    so current use is not affected.
+
+Changed on 2026-12-10: with `ifshift=auto`, rule 2 no longer applies to
+HF+ servers (`DeviceType::AirspyHF`); they get no shift by default at any
+base rate, and no DC spike warning (section 11.2).
 
 ## 4. Design
 
@@ -376,7 +382,9 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
    are not practical for a SpyServer and are ignored: no special
    handling, no test. If such a server appears, rule 2 turns the shift
    off and warns.
-3. **Add `ifshift=auto|on|off`** (section 4.7).
+. **HF+ servers: no shift by default** (2026-12-10, section 11).
+   `ifshift=auto` means off for `DeviceType::AirspyHF`; the local
+   `AirspyHFSource` is unchanged; no DC spike warning for HF+ servers.
 
 ### 8.2 Risks
 
@@ -429,8 +437,9 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
 6. Run the other real-server tests in 7.2 as servers become available.
    Items 2 and 3 done 2026-12-10 (section 10); items 4, 5 and 6 need an
    RTL-SDR server, an R2/Mini server and a slow link.
-7. Open: the user decides whether HF+ servers become low IF (section
-   10.2).
+7. Decided 2026-12-10: HF+ servers get no shift by default; plan and
+   order of work in section 11. Implemented and tested the same day
+   (11.6).
 
 ## 10. Results (2026-12-10)
 
@@ -504,7 +513,7 @@ firmware R6.0.1-CD.
    (inferred). With the shift the component is 19 kHz from the carrier
    in AM, outside the filter. FM shows no such line.
 
-### 10.2 Open decision
+### 10.2 Open decision (decided 2026-12-10: no shift by default for HF+ servers; section 11)
 
 On an HF+ at 768000 Hz the Fs/4 shift avoids no steady DC spike and
 makes no measurable difference in the steady-state audio, but it doubles
@@ -702,3 +711,161 @@ unit), comparable to the receiver noise in 150 to 280 Hz and 13 to
 below the receiver noise in the audio and was not seen in any
 recording, so it is harmless in steady state. The transient returns at
 every start or retune, and without the shift it is audible in AM.
+
+## 11. HF+ servers: no shift by default (plan, 2026-12-10)
+
+Decided by the user on 2026-12-10, after the results of section 10.
+
+### 11.1 Design
+
+1. **Local HF+ (`-t airspyhf`):** unchanged. `AirspyHFSource` applies
+   the Fs/4 shift at zero-IF rates (768000 Hz and higher); the user can
+   choose a low-IF rate instead.
+2. **HF+ through SpyServer:** no Fs/4 shift by default, at every base
+   rate. `ifshift=on` and `ifshift=off` stay available.
+3. **Other SpyServer devices:** unchanged. R2/Mini servers get no shift
+   by default; RTL-SDR servers, and servers of unknown device types at
+   768000 Hz and higher, get the shift by default.
+
+The user also decided three details (the recommendations of the plan):
+
+- The DC spike warning is dropped for HF+ servers. The measurements
+  showed no steady spike (section 10.1, items 3 and 5), and the startup
+  transient ends before the warning could catch it, so with the new
+  default the warning would always be a false alarm.
+- The startup tone (section 10.1, item 8) is mentioned in the README
+  only; no runtime message.
+- `ifshift=auto` stays the default; `auto` now means off for HF+
+  servers. This behaves as a per-device default of `off`; only the
+  description in the help text and the README changes.
+
+### 11.2 Rules (replacing rule 2 of section 3 for `auto`)
+
+- **Zero-IF server:** rule 1 of section 3, unchanged. An HF+ at
+  768000 Hz and higher is still a zero-IF server; the term describes the
+  hardware.
+- **Shift by default (`ifshift=auto`):** a zero-IF server whose device
+  type is not HF+ (`DeviceType::AirspyHF`), with the IQ rate rule of
+  rule 2 (at least twice the demodulator rate).
+- **`ifshift=on`:** unchanged; the shift on any server, and an error if
+  the IQ rate is too low.
+- **`ifshift=off`:** unchanged.
+
+Effect on HF+ servers with `auto`:
+
+| Server | Mode | Now | After the change |
+|---|---|---|---|
+| HF+ at 768000 Hz | FM | 768000 Hz (decimation 0), IQ center `freq` - 192000 | 384000 Hz (decimation 1), IQ center `freq` |
+| HF+ at 768000 Hz | AM, NBFM and others | 96000 Hz (decimation 3), IQ center `freq` - 24000 | 48000 Hz (decimation 4), IQ center `freq` |
+| HF+ at 1475000 Hz | FM | 1475000 Hz (decimation 0), shift | 737500 Hz (decimation 1), no shift |
+| HF+ at 768000 Hz | FM, `srate=384000` | shift off, with the shift-off warning | shift off, no warning |
+| HF+ at 384000 Hz | all | no shift (low IF) | unchanged |
+
+### 11.3 Code changes
+
+`sfmbase/SpyServerSource.cpp`:
+
+- New helper `auto_shift_server()`: true for a zero-IF server whose
+  device type is not `DeviceType::AirspyHF`.
+- `choose_decimation()`: the shift is wanted with `ifshift=on`, or with
+  `ifshift=auto` and `auto_shift_server()`. The rest of the function is
+  unchanged. The shift-off warning (IQ rate too low) then no longer
+  applies to HF+ servers.
+- `warn_dc_spike()`: skip HF+ servers as well as low-IF servers. The
+  warning then covers RTL-SDR servers and unknown zero-IF device types.
+- `print_specific_parms()`: for an HF+ at a zero-IF rate without the
+  shift, print "SpyServer: zero-IF server (base rate 768000 Hz); Fs/4
+  shift off (default for Airspy HF+; ifshift=on enables it)". The other
+  lines are unchanged.
+- `settle()`: no change; `m_shift_off_warned` stays false for HF+.
+
+`include/SpyServerSource.h`: declare the helper; update the comments on
+`is_low_if()`, `IfShift`, `zero_if_server()`, `warn_dc_spike()` and the
+shift members.
+
+`main.cpp` (apart from the help text) and `AirspyHFSource`: unchanged.
+
+User-facing text:
+
+- `main.cpp` help: "ifshift ... (default auto: on for RTL-SDR; off for
+  Airspy HF+, R2 and Mini)".
+- `README.md`: the `ifshift` and `srate` text; the Bandwidth note (an
+  HF+ server at 768000 Hz streams 384 kHz by default); the DC spike note
+  (no warning for HF+); a new note on the startup tone: on a zero-IF HF+
+  server without the shift, AM can start with a 5 kHz tone of 0.13 to
+  0.2 s, at startup and after a retune; `ifshift=on` avoids it at twice
+  the network rate.
+- `CHANGES.md`: a new entry.
+
+### 11.4 Tests
+
+Harness (`work/spyserver-harness`, fake server), under ASan/UBSan and
+TSan:
+
+- `srctest`: change the HF+ 768000 Hz cases. Defaults in FM: 384000 Hz,
+  IQ_FREQUENCY `freq`, `is_low_if()` true, the new startup line. The
+  case without a target rate, `AM srate=768k` and `srate=384000`: shift
+  off, no warning. The low-`freq` cases (`freq=150000`, `freq=192000`)
+  move to `ifshift=on`, where they keep their results. New cases: an
+  HF+ at 1475000 Hz in FM (737500 Hz); HF+ with `ifshift=on` (as now:
+  768000 Hz, IQ center `freq` - 192000). RTL-SDR, R2/Mini and unknown
+  device cases unchanged.
+- `streamtest`: the HF+ cases of "Fs/4 shift (zero IF) during
+  streaming" get `ifshift=on`. New: HF+ defaults with no shift and no DC
+  spike warning, with control and without control (device center near
+  `freq`).
+
+Real server (server D at 768000 Hz): FM and AM defaults (384000 Hz and
+48000 Hz, IQ center `freq`, no warning) and `ifshift=on` (as now). The
+results should match the `ifshift=off` runs of section 10.1, items 6
+and 7, without the warning. Server D at 384000 Hz, if available:
+unchanged.
+
+### 11.5 Order of work
+
+1. Implement 11.3 (code) and the harness cases of 11.4.
+2. cpp-expert review; clang-format.
+3. Build in the scratch build directory (`build-dc`); `build/` is
+   rebuilt only when the user agrees.
+4. Real-server tests of 11.4 on server D.
+5. README, CHANGES, help text; this plan and the design memo updated
+   with the results.
+6. Commit when the user asks.
+
+### 11.6 Results (2026-12-10)
+
+Implemented as in 11.3, with these changes from the cpp-expert review
+(no bugs found):
+
+- `warn_dc_spike()` skips every server for which `auto_shift_server()`
+  is false, which is the same set as "low IF or HF+".
+- The startup line reads "Fs/4 shift off (Airspy HF+: no shift by
+  default; ifshift=on enables it)", so that it also reads correctly
+  after an explicit `ifshift=off`.
+- The help text names all three groups: "default auto: on for RTL-SDR
+  and other zero-IF servers at 768k and higher; off for Airspy HF+, R2
+  and Mini".
+- The comment in `settle()` says the configure-time warning is printed
+  only when the shift was wanted but the IQ rate is too low.
+
+Harness: `srctest` 130 checks, `streamtest` 69, all passing under
+ASan/UBSan and TSan (no races). The cases that test the shift itself
+moved to a new profile, a server of an unknown device type at
+768000 Hz (`zif768()` in `srctest`), or to `ifshift=on`.
+
+Server D (HF+, base rate 768000 Hz), scratch build:
+
+| Run | IQ rate | IQ center | Warnings | Result |
+|---|---|---|---|---|
+| FM 82.5 MHz, default, 20 s | 384000 Hz (decimation 1) | `freq` | none | stereo, `SDRdrop=0` |
+| FM 82.5 MHz, `ifshift=on`, 20 s | 768000 Hz (decimation 0) | 82308000 Hz | none | stereo, `SDRdrop=0` |
+| AM 6055 kHz `-f wide`, default, 7 s | 48000 Hz (decimation 4) | `freq` | none | decodes; 5 kHz line +28 to +30 dB in the first 0.17 s |
+| AM 954 kHz `-f wide`, default, 20 s | 48000 Hz | `freq` | none | decodes; 5 kHz line +31 dB in the first 0.17 s |
+| AM 954 kHz `-f wide`, `ifshift=on`, 20 s | 96000 Hz (decimation 3) | 930000 Hz | none | decodes; no line at the start |
+| FM 82.5 MHz, default and `ifshift=off`, 6 s each (after the review) | 384000 Hz | `freq` | none | the new startup line in both |
+
+The default now behaves as `ifshift=off` did in section 10.1, items 6
+and 7, without the DC spike warning; the startup tone of item 8 remains
+in AM, as documented in the README. Server D at 384000 Hz was not
+retested: the change does not affect a low-IF server (rule 1), and the
+harness covers it (`hfplus384()`).

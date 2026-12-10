@@ -241,8 +241,9 @@ static void usage() {
       "  timeout=<int>     Connect, handshake and receive timeout in ms\n"
       "                    (default 5000)\n"
       "  ifshift=<string>  Fs/4 shift against the DC spike: auto, on, off\n"
-      "                    (default auto: on for zero-IF servers, that is\n"
-      "                    RTL-SDR, and HF+ at 768k and higher)\n"
+      "                    (default auto: on for RTL-SDR and other zero-IF\n"
+      "                    servers at 768k and higher; off for Airspy HF+,\n"
+      "                    R2 and Mini)\n"
       "\n";
 
   fmt::print(stderr, "{}", usage_string);
