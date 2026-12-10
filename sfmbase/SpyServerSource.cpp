@@ -365,13 +365,14 @@ bool SpyServerSource::configure_session(const Settings &s) {
                  "WARNING: SpyServer: cannot set the socket receive buffer");
   }
 
-  // With control the device center follows IQ_FREQUENCY, so the DC spike
-  // is at the station frequency; settle() does not warn again.
+  // With control the device center follows IQ_FREQUENCY, so any DC spike
+  // the server leaves is at the station frequency; settle() does not warn
+  // again.
   if (m_shift_off_warned) {
     fmt::println(stderr,
                  "WARNING: SpyServer: zero-IF server, but IQ rate {} Hz is "
-                 "below {:.9g} Hz; the Fs/4 shift is off and the DC spike is "
-                 "at the station frequency",
+                 "below {:.9g} Hz; the Fs/4 shift is off and the DC spike "
+                 "may remain at the station frequency",
                  m_sample_rate, m_shift_min_rate);
   }
 
@@ -1163,7 +1164,8 @@ bool SpyServerSource::settle(spyserver::ClientSync &prev) {
     prev.device_center_frequency = requested;
   }
   // With control and the Fs/4 shift wanted but off (IQ rate too low),
-  // configure() already warned that the spike is at the station frequency.
+  // configure() already warned that the spike may be at the station
+  // frequency.
   if (prev.can_control == 0 || !m_shift_off_warned) {
     warn_dc_spike(prev);
   }
@@ -1189,8 +1191,8 @@ void SpyServerSource::warn_dc_spike(const spyserver::ClientSync &sync) const {
       static_cast<std::int64_t>(sync.device_center_frequency) - station;
   if (offset > -5000 && offset < 5000) {
     print_line(fmt::format("WARNING: SpyServer: the device center is {} Hz "
-                           "from the station frequency {} Hz; its DC spike "
-                           "falls inside the audio passband",
+                           "from the station frequency {} Hz; the DC spike "
+                           "may fall inside the audio passband",
                            offset < 0 ? -offset : offset, station));
   }
 }
