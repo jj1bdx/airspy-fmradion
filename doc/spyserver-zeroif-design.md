@@ -473,14 +473,45 @@ firmware R6.0.1-CD.
    estimate in quiet passages agreed (-57.9 and -57.4 against -58.0 and
    -58.0 dBFS in 5 to 10 kHz at 594 kHz). The IF level was 0.3 to 0.7
    dB lower at 768000 Hz on medium wave. 6055 kHz was fading, so its
-   levels were not compared. Decoding took about 2 percent of real time
-   at both rates.
+. **AM through server D, `ifshift=on` against `ifshift=off`:** server D
+   at 768000 Hz, `-m am -f wide`, the same five stations, alternated
+   twice, 20 s each (`on`: 96000 Hz, IQ center 24 kHz below the station;
+   `off`: 48000 Hz, IQ center at the station). No difference beyond the
+   program material and the propagation. No line from the +5 kHz
+   residue appeared in the `off` runs (a percentile check per 11.7 Hz
+   bin near 5 kHz); on medium wave the audio floor is far above the
+   receiver noise. With `off` the startup DC spike warning was printed
+. **FM through server D, `ifshift=on` against `ifshift=off`:** server D
+   at 768000 Hz, 80.0, 81.3, 82.5, 89.7 and 90.5 MHz, alternated twice,
+   20 s each (`on`: 768000 Hz, IQ center 192 kHz below the station;
+   `off`: 384000 Hz, IQ center at the station). All runs stereo. No
+   difference beyond the program material: in quiet passages caught by
+   both settings the noise estimates agree within about 1 dB (S 5 to
+   10 kHz at 82.5 MHz: -84.7 against -84.5 dBFS). No line from the
+   +5 kHz residue with `off`, also near the 16-bit floor. The IF level
+   differs by 0.2 to 1.2 dB per station with no common sign. `off`
+   halves the network rate (about 12.3 against 24.6 Mbit/s in int16) and
+. **Startup transient (found by the user by ear):** AM through server D
+   with `ifshift=off` starts with a 5 kHz tone of 0.13 to 0.15 s, in all
+   13 `off` runs checked (33 to 44 dB over the neighboring bins), and in
+   no `on` run. IQ captures of the local HF+ at 6055 kHz show the cause
+   at every zero-IF rate (768000, 1024000 and 1475000 Hz): when
+   streaming starts, a component at +5 kHz, 15 to 35 dB stronger than
+   the carrier, decays with the time constant of libairspyhf's DC
+   removal (13.0, 9.8 and 6.8 ms, a rate of 1e-4 per sample), with a
+   second step about 0.09 to 0.1 s after the start; gone after 0.13 to
+   0.2 s. Through the server the same is expected after each retune
+   (inferred). With the shift the component is 19 kHz from the carrier
+   in AM, outside the filter. FM shows no such line.
 
 ### 10.2 Open decision
 
-On an HF+ at 768000 Hz the Fs/4 shift avoids no DC spike and makes no
-measurable difference in the audio, but it doubles the IQ rate (and the
-network rate) and costs more CPU. A possible change, for the user to
+On an HF+ at 768000 Hz the Fs/4 shift avoids no steady DC spike and
+makes no measurable difference in the steady-state audio, but it doubles
+the IQ rate (and the network rate) and costs more CPU. It does keep the
+startup (and retune) transient of 10.1, item 8 out of the AM audio:
+without the shift, every AM session through a zero-IF HF+ server starts
+with a 5 kHz tone of 0.13 to 0.2 s. A possible change, for the user to
 decide:
 
 - Treat HF+ servers (`DeviceType::AirspyHF`) as low IF at every base
@@ -490,9 +521,13 @@ decide:
 - The evidence covers one HF+ server and one local unit. The IQ
   captures are VHF only (81 to 107 MHz, 3 s each); the audio
   comparisons cover FM (82.5 to 90.5 MHz) and AM on medium wave and at
-  6055 kHz, on the local unit only.
+  6055 kHz on the local unit, and AM and FM through server D with
+  `ifshift=on` and `off` (10.1, items 6 and 7).
 - Without the shift, the +5 kHz residue of 10.1, item 3 lands 5 kHz
   from the carrier. Its estimated effect on the audio is below.
+- Against the change: the startup transient (10.1, item 8). Keeping
+  the shift for HF+ servers at zero-IF rates, as the code does now,
+  avoids it at every such rate.
 
 #### Effect of the +5 kHz residue (estimate)
 
@@ -595,9 +630,75 @@ small-interferer approximation and treats the residue as a narrow line.
 The FM and NBFM spreading figures assume an even spread over the
 occupied bandwidth. The audibility remark is a rule of thumb; nothing
 was listened to.
+The estimate covers the steady state only. The startup transient of
+10.1, item 8 is much stronger (15 to 35 dB over the carrier at its
+start) and audible in AM; see above.
+
+**Check (10.1, item 6).** In AM through server D with `ifshift=off`, the
+residue lands 5 kHz from the carrier. No line showed in a percentile
+spectrum with 11.7 Hz bins, where the estimate predicts about +2 dB per
+bin over the receiver noise: on medium wave the audio floor is far
+higher, so the line is buried, as expected.
+In FM through server D with `ifshift=off` (10.1, item 7) no line showed
+either, also in passages near the 16-bit floor: on strong stations the
+hiss from the receiver noise, and with it the residue, is at or below
+that floor.
 
 **Result.** Without the shift, the residue's worst case is a faint 5 kHz
 line under the hiss of an unmodulated NBFM carrier. In FM and AM it is
 21 dB or more below the receiver noise over the audio band. It affects
 no audio band other than 4.5 to 5.5 kHz, and modulation masks or
 spreads it.
+
+#### Is the steady residue at the 16-bit noise limit? (2026-12-10)
+
+A claim checked at the user's request: "after the startup transient,
+the residue at +5 kHz is at about -96 dB, the 16-bit noise limit, so it
+can stay in the passband". The conclusion holds; the reason does not.
+
+- **The level.** The values of -99 to -103 dB after 0.3 s in the
+  `iqtone` output of 10.1, item 8 are not the residue: they are the
+  strongest of about 7 bins near +5 kHz in single 10 ms frames,
+  dominated by noise and program. Averaged from 0.3 s to the end of the
+  6055 kHz captures (`iqspec`, 90 to 125 Hz bins), the +5 kHz and -5 kHz
+  bins are 1 to 6 dB over the local floor and agree within about 2 dB,
+  with no consistent sign. The AM program is symmetric about the
+  carrier, so at 6055 kHz the residue cannot be told from the program,
+  and its level there is unmeasured. The only clean measurement is at
+  105 to 107 MHz (10.1, item 3): a total of about -117 dB relative to
+  full scale on the local unit and about -110 dB on server D (relative
+  to its own full scale).
+- **The comparison with 16 bits.** About -98 dB is the 16-bit
+  quantization noise of a full-scale signal summed over the whole
+  Nyquist band. A narrow line must be compared with the noise in the
+  same bandwidth. In int16 IQ at 768000 Hz the quantization noise is
+  about -137 dB per 93.75 Hz bin, and about -130 dB in the residue's
+  width of about 500 Hz. The residue is about 13 dB (local) to 20 dB
+  (server D) above that. The local captures were float32
+  (`airspyhf_rx`), so no 16-bit limit applied to them; in server D's
+  int16 stream the quantization noise is about 23 dB below the
+  receiver noise floor. 16 bits is not the limiting factor in this
+  chain.
+- **Why the residue is harmless in steady state.** It equals the
+  receiver noise in a band of 150 to 280 Hz (a²/N0 about 24 dB·Hz, the
+  estimate above). In the audio it is about +1 dB re receiver noise in
+  100 Hz at 5 kHz, -9 dB in 4.5 to 5.5 kHz, and 11 to 23 dB below the
+  receiver noise over the audio band, depending on the mode. No
+  recording through server D with `ifshift=off` showed a steady line,
+  in AM or FM. On medium wave and HF the atmospheric noise is far above
+  the receiver noise.
+- **Corrections.** The transient is gone after 0.13 to 0.2 s, not
+  0.3 s, but it is not a one-time event: it comes back at every start
+  and, inferred for a server, at every retune, including one by another
+  client with control; without the shift it is audible in AM. The
+  residue is a remnant of the hardware DC offset, so its level relative
+  to full scale depends on the gain settings and AGC state, not on the
+  signal; it was measured at one gain state and at VHF only.
+
+Restated: after the startup transient (0.13 to 0.2 s), the steady
+residue at +5 kHz is about -117 dB relative to full scale (VHF, local
+unit), comparable to the receiver noise in 150 to 280 Hz and 13 to
+20 dB above int16 quantization noise in its own bandwidth. It stays
+below the receiver noise in the audio and was not seen in any
+recording, so it is harmless in steady state. The transient returns at
+every start or retune, and without the shift it is audible in AM.
