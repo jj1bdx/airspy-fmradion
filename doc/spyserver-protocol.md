@@ -97,7 +97,7 @@ A session is a handshake, two server status messages, a series of settings, and 
 
    All of them arrive before the first IQ message. With control allowed, the first reply had the same window as the handshake `CLIENT_SYNC`, and again none followed IQ frequency, although the server retuned the device from 100 MHz to 810 kHz. After such a retune, the device center in the last `CLIENT_SYNC` is out of date.
 
-   With control, the server tunes the device center to the requested IQ frequency exactly. On an Airspy HF+ server at 384000 Hz (decimation 0), the next `CLIENT_SYNC`, which came only when another client connected, reported device center = IQ center = the requested frequency. When the controlling client disconnected, the device center went back to the server's own center frequency (100 MHz on that server).
+   With control, the server tunes the device center to the requested IQ frequency exactly. On an Airspy HF+ server at 384000 Hz (decimation 0), the next `CLIENT_SYNC`, which came only when another client connected, reported device center = IQ center = the requested frequency. When the controlling client disconnected, the device center went back to the server's own center frequency (100 MHz on that server). On the same server at 768000 Hz, the device center also equaled the requested IQ frequency at decimations 1 and 2. Near the ends of the frequency range it does not; see "Multiple clients".
 5. Data messages arrive continuously. A new `CLIENT_SYNC` arrives when another client connects or disconnects, since control and the window change then (see "Multiple clients"), and when another client retunes the hardware.
 
 ### Idle connection
@@ -137,6 +137,11 @@ The constant 635000 is `MaximumBandwidth` / 2: that server's `DEVICE_INFO` repor
 
 With control allowed, the window is instead the whole device range, shortened at each end by the IQ half-width: at decimation 8 it was 2480 to 1699997520 Hz for a device range of 0 to 1700000000 Hz (B x 2^-8 = 2480.5 Hz). The handshake `CLIENT_SYNC` gave 635000 to 1699365000 Hz.
 
+On an Airspy HF+ server at 768000 Hz (`MaximumBandwidth` 660000, B = 330000), the window with control at decimation 0 was 330000 to 1699670000 Hz. Requests near and beyond its ends, with control:
+
+- An `IQ_FREQUENCY` outside the window (329999, 200000 or 1699700000 Hz at decimation 0) was ignored without notice: no `CLIENT_SYNC`, no close, and the stream continued at the previous center. The minimum itself (330000 Hz) was accepted.
+- At decimation 3 (window 41250 to 1699958750 Hz), an `IQ_FREQUENCY` of 50000 Hz was accepted, but the device center stayed at 330000 Hz, the lowest device center the server uses. The IQ center was then 280000 Hz below the device center, inside the device band. So the device center equals the IQ center with control only away from the ends of the range.
+
 ### Gain values
 
 Measured on an Airspy HF+ server (FM at 82.5 MHz, decimation 1):
@@ -168,7 +173,8 @@ Third-party software can implement the client directly, reuse an existing implem
 - Respect `MinimumIQDecimation` and `ForcedIQFormat` from `DEVICE_INFO`.
 - Do not send a decimation above `DecimationStageCount`: the server ignores it and streams at the full rate.
 - Send `GAIN` or retune the device only when `CanControl` is set, and read `CanControl` again in every `CLIENT_SYNC`: control is lost while another client is connected.
-- With control, assume the device center equals the requested IQ frequency: the server retunes the device without a `CLIENT_SYNC`. For a zero-IF device this puts the DC spike at the IQ center; request an offset IQ frequency and shift back in the client (as airspy-fmradion does with Fs/4).
+- With control, assume the device center equals the requested IQ frequency: the server retunes the device without a `CLIENT_SYNC`. For a zero-IF device this puts the DC spike at the IQ center; request an offset IQ frequency and shift back in the client (as airspy-fmradion does with Fs/4). Exception: near the ends of the frequency range, the device center stays inside the device limits. The IQ stream of an Airspy HF+ server at 768000 Hz (zero IF) had no DC spike: the server delivers it after the DC removal of libairspyhf, which leaves only a small residue at +5 kHz.
+- Check `IQ_FREQUENCY` against the window before sending it: a value outside the window is ignored without notice.
 - Send `STREAMING_ENABLED` soon after the settings; an idle connection is closed after some minutes.
 - Accept power-of-two fractions of `MaximumSampleRate` as the IQ rate, or resample downstream.
 

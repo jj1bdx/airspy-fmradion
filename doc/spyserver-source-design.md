@@ -860,10 +860,11 @@ Step 6 is the first commit that makes the feature usable; steps 2 to 5 add code 
 
 - Resolved 2026-12-09: with control, `settle()` no longer runs the DC spike check (section 9, follow-up after `43187e2`). With control, the client still cannot see the device center after a retune until a CLIENT_SYNC arrives. Superseded by `ab86d0b`: with control, the device center is taken as `freq` (section 9).
 - The protocol items still marked "to verify" in section 2.7 and the remaining tests in section 8.3 need a real server.
+- For the user to decide (2026-12-10): whether HF+ servers should be treated as low IF at every base rate, that is, no automatic Fs/4 shift and no DC spike warning, with the zero-IF rule kept for RTL-SDR and unknown device types (section 11; `doc/spyserver-zeroif-design.md`, section 10).
 
 ### Future items
 
-- Fs/4 shift for zero-IF servers (planned 2026-12-09 in `doc/spyserver-zeroif-design.md`; implemented the same day, see section 11). Server-side decimation does not remove the DC spike: with control, the device center follows `IQ_FREQUENCY` (section 11, item 10). Decided by the user: a server is zero IF when its base rate (`MaximumSampleRate`) is 768000 Hz or higher and its device is not an Airspy R2 or Mini, or when its device is an RTL-SDR (base rates below 900 kHz are not practical for a SpyServer and are ignored). Airspy R2 and Mini servers are low IF: libairspy samples a real IF at a quarter of the ADC clock, removes the DC from the real samples, and then translates the signal so that the tuned frequency is at the IQ center, with no DC spike there (survey of libairspy and the Airspy firmware, 2026-12-09, in section 2.4 of `doc/spyserver-zeroif-design.md`). The user first included R2 and Mini and reversed that after the survey. The client then requests `freq - Fs/4` (`Fs` the decimated IQ rate), reports `is_low_if()` false so that `main.cpp` applies `FourthConverterIQ`, and chooses an IQ rate of at least twice the demodulator rate. A new key `ifshift=auto|on|off` (default `auto`) overrides the rule. The DC spike warning will compare the device center with `freq` on zero-IF servers and skip low-IF servers, including R2 and Mini. The network rate doubles on zero-IF servers. Low-IF HF+ servers (server D at 384000 Hz) are unchanged.
+- Fs/4 shift for zero-IF servers (planned 2026-12-09 in `doc/spyserver-zeroif-design.md`; implemented the same day, see section 11). Server-side decimation does not remove the DC spike: with control, the device center follows `IQ_FREQUENCY` (section 11, item 10). Decided by the user: a server is zero IF when its base rate (`MaximumSampleRate`) is 768000 Hz or higher and its device is not an Airspy R2 or Mini, or when its device is an RTL-SDR (base rates below 900 kHz are not practical for a SpyServer and are ignored). Airspy R2 and Mini servers are low IF: libairspy samples a real IF at a quarter of the ADC clock, removes the DC from the real samples, and then translates the signal so that the tuned frequency is at the IQ center, with no DC spike there (survey of libairspy and the Airspy firmware, 2026-12-09, in section 2.4 of `doc/spyserver-zeroif-design.md`). The user first included R2 and Mini and reversed that after the survey. The client then requests `freq - Fs/4` (`Fs` the decimated IQ rate), reports `is_low_if()` false so that `main.cpp` applies `FourthConverterIQ`, and chooses an IQ rate of at least twice the demodulator rate. A new key `ifshift=auto|on|off` (default `auto`) overrides the rule. The DC spike warning will compare the device center with `freq` on zero-IF servers and skip low-IF servers, including R2 and Mini. The network rate doubles on zero-IF servers. Low-IF HF+ servers (server D at 384000 Hz) are unchanged. Tests on 2026-12-10 (section 11) found no DC spike in the IQ stream of an HF+ at 768000 Hz, locally or through server D, and no measurable difference in the audio between 768000 Hz with the shift and 384000 Hz without it, in FM and in AM.
 - Automatic reconnect after a server close.
 - The `dgain` option. Its semantics were measured on 2026-12-09 (section 2.7, item 3): about 1 dB per unit, per client, for every format. Useful for weak signals with int16 or uint8; a warning about clipping is needed.
 - Automatic format downgrade when the server does not support the requested format (needs a way to detect rejection, since SET_SETTING has no reply). Less pressing since the default is int16 (`a40579f`).
@@ -1223,7 +1224,7 @@ Server D was running at a base rate of 768000 Hz for this test, so the plan's ch
 | new | `auto` (shift on) | 768000 Hz (decimation 0) | 82308000 Hz | yes | -16.6 dB | -0.646 | none |
 | new | `off` | 384000 Hz (decimation 1) | 82500000 Hz | yes | -17.2 dB | -0.573 | DC spike warning at startup (device center 0 Hz from the station) |
 
-All runs had 0 dropped blocks and samples. The rate warning of the first run did not repeat in the `ifshift=off` run at the same decimation; it is probably a burst at the start of the stream, not related to this change. The audio levels of the runs cannot be compared, because the program material differs between runs. Whether the HF+ IQ stream at 768000 Hz has a DC spike at all (plan section 8.2, item 1) needs an IQ capture; not done.
+All runs had 0 dropped blocks and samples. The rate warning of the first run did not repeat in the `ifshift=off` run at the same decimation; it is probably a burst at the start of the stream, not related to this change. The audio levels of the runs cannot be compared, because the program material differs between runs. Whether the HF+ IQ stream at 768000 Hz has a DC spike at all (plan section 8.2, item 1) needed an IQ capture; done on 2026-12-10: no spike (see below).
 
 The user then set server D back to a base rate of 384000 Hz (plan section 7.2, item 1), and the runs were repeated (FM 82.5 MHz 20 s, AM 810 kHz 15 s):
 
@@ -1236,3 +1237,126 @@ The user then set server D back to a base rate of 384000 Hz (plan section 7.2, i
 | new | AM, `on` | 96000 Hz (decimation 2) | 786000 Hz | IF -43.5 dB, AGC +43.4 dB, audio RMS -17.66 dB |
 
 All runs had 0 dropped blocks and samples. A low-IF server is unchanged apart from the new startup line, and the forced shift on a low-IF server (`ifshift=on` in AM) decodes the same as without it.
+
+### 2026-12-10: server D at 768000 Hz: the shift against a local HF+, device center, IQ spectrum, out-of-range IQ center
+
+The user set server D (HF+) to a base rate of 768000 Hz (`MaximumBandwidth` 660000, B = 330000; window with control 330000 to 1699670000 Hz) and raised its maximum number of clients from 1 to 5. The local Airspy HF+ on the client machine reports firmware R6.0.1-CD. Binary: `build/` at `4182412` (`1e704df` differs in documents only). Plan: `doc/spyserver-zeroif-design.md`, section 7.2.
+
+**The shift against a local HF+ (plan 7.2, item 2).** FM 82.5 MHz, both runs at the same time for 30 s: `-t spyserver -c freq=82500000` (automatic: decimation 0, int16, `ifshift=auto`) and `-t airspyhf -c freq=82500000,srate=768000`. Both tuned the device to 82308000 Hz (IF decimation 2). Medians after the first 4 status lines; `sox stats` on the WAV files from 5 s to 25 s:
+
+| | SpyServer, shift on | Direct HF+, 768000 Hz |
+|---|---|---|
+| IF level | -16.0 dB | -14.1 dB |
+| AF level | -12.3 dB | -12.4 dB |
+| ppm (last) | -0.602 | -0.307 |
+| Stereo | yes | yes |
+| Audio RMS, left / right / both | -20.17 / -20.11 / -20.24 dB | -20.16 / -20.09 / -20.24 dB |
+| Audio peak, left / right | -5.51 / -5.56 dB | -5.51 / -5.53 dB |
+| Dropped blocks / samples | 0 / 23040 | 0 / 0 |
+
+The audio agrees within 0.03 dB. The IF level and ppm differ because the devices, antennas, gain and clocks differ (as in the 384000 Hz comparison of 2026-12-09). The SpyServer run lost 3 IQ messages at the start (one sequence gap, queue maximum 33 blocks) and then warned "the server delivers about 849605 Hz, expected 768000 Hz". Two more SpyServer runs alone (20 s each) had no gap and no warning; the loss probably came from starting both decoders at the same moment.
+
+**Device center at decimation 1 and 2 (plan 7.2, item 3).** airspy-fmradion held control for 16 s; after 6 s a second client (`probe`) connected for 1 s. Both clients' CLIENT_SYNC messages reported:
+
+| Mode, decimation | IQ rate | Requested IQ center (`freq` - Fs/4) | Device center | IQ center |
+|---|---|---|---|---|
+| FM, 0 | 768000 Hz | 82308000 Hz | 82308000 Hz | 82308000 Hz |
+| NBFM, 1 | 384000 Hz | 82404000 Hz | 82404000 Hz | 82404000 Hz |
+| NBFM, 2 | 192000 Hz | 82452000 Hz | 82452000 Hz | 82452000 Hz |
+
+With control, the device center equals the requested IQ center at decimations 0 to 2 (away from the ends of the frequency range; see the last part of this section). No DC spike warning was printed (HF+).
+
+**IQ spectrum at 768000 Hz (DC spike check).** A capture tool (`work/spyserver-harness/iqcap.cpp`) took 3.5 s of float IQ from server D at decimation 0; `airspyhf_rx -a 768000` took the same from the local HF+. A spectrum tool (`work/spyserver-harness/iqspec.cpp`) averaged about 275 Hann-windowed 8192-point FFTs (93.8 Hz bins, first 0.5 s skipped) and compared the bins at DC and at plus or minus 5 kHz with the median floor within plus or minus 20 kHz. First at three frequencies in the FM band, then, at the user's request, at three quiet frequencies outside it:
+
+| IQ center | Source | Floor (dB/bin) | Max at DC | Max at +5 kHz | Max at -5 kHz |
+|---|---|---|---|---|---|
+| 82.308 MHz | server D | -110.7 | +0.0 | +3.4 | +0.1 |
+| | local HF+ | -114.8 | +0.3 | +1.1 | +0.3 |
+| 81.0 MHz | server D | -116.4 | +3.8 | +2.9 | +0.2 |
+| | local HF+ | -115.1 | +0.7 | +0.4 | +0.3 |
+| 83.7 MHz | server D | -108.8 | +4.4 | +1.1 | +3.1 |
+| | local HF+ | -115.6 | +2.4 | +3.2 | -0.6 |
+| 105 MHz | server D | -111.7 | +1.1 | +1.2 | +0.0 |
+| | local HF+ | -121.5 | +0.5 | +2.9 | +0.3 |
+| 106 MHz | server D | -113.6 | +0.4 | +2.0 | +0.6 |
+| | local HF+ | -121.3 | +0.6 | +2.7 | +0.3 |
+| 107 MHz | server D | -114.0 | +0.6 | +2.1 | +0.4 |
+| | local HF+ | -121.1 | +0.7 | +2.4 | +0.1 |
+
+Values are dB over the floor, the largest of the 7 bins around each point. As a scale check, the FM station at +192 kHz in the 82.308 MHz capture was 81 dB over the floor.
+
+Observations:
+
+- Neither source has a DC spike at 768000 Hz. At the quiet frequencies the DC bins are within about 1 dB of the floor; the mean of the samples is -137 to -156 dBFS. The bumps of 3 to 4 dB near DC at 81.0 and 83.7 MHz (server D) are spread over several bins and did not appear at the quiet frequencies; they are probably weak signals in the FM band.
+- Both sources show a bump of 2 to 3 dB at +5 kHz at every quiet frequency, largest in the 4969 Hz bin. This agrees with libairspyhf at zero-IF rates: it tunes the device 5 kHz above the request and rotates the signal back, after its DC removal, so what remains of the hardware DC appears at +5 kHz. The residue is about -118 dB per bin on the local unit, far below any signal to be decoded.
+- So SpyServer delivers the HF+ IQ stream after libairspyhf's DC removal, and on an HF+ server the Fs/4 shift avoids no spike. The noise floor of server D was 7 to 10 dB above the local unit's (different units, antennas and gain).
+
+**IQ center outside the range (remaining-test item 3a, raw probe on server D).** `iqcap` held control and requested an IQ center outside the window for 8 s; after 3 s a second client (`probe`) connected and reported the device and IQ centers:
+
+| Requested IQ center, decimation | Device center | IQ center | Response |
+|---|---|---|---|
+| 200000 Hz, 0 | 100000000 Hz | 100000000 Hz | ignored without notice; streaming went on at the previous center |
+| 329999 Hz, 0 | 100000000 Hz | 100000000 Hz | ignored |
+| 330000 Hz, 0 (the minimum) | 330000 Hz | 330000 Hz | accepted |
+| 1699700000 Hz, 0 (above the maximum) | 100000000 Hz | 100000000 Hz | ignored |
+| 50000 Hz, 3 (window 41250 to 1699958750 Hz) | 330000 Hz | 50000 Hz | accepted; device center held at its minimum |
+
+Observations:
+
+- The 635000 Hz lower limit seen on server C at decimation 0 is `MaximumBandwidth` / 2, as on server D (330000 Hz at 768000 Hz). The limit is inclusive.
+- An IQ center outside the window is neither clamped nor reported: no CLIENT_SYNC, no close, and the stream continues at the previous center. airspy-fmradion checks `freq` against the window before sending it, so it does not run into this.
+- Near the ends of the range, the device center stays inside the device's own limits (B from each end) and the IQ center is offset from it inside the device band, so "device center = IQ center with control" does not hold there. For the zero-IF rule this matters only for RTL-SDR, whose range starts at about 24 MHz, far from such an end.
+
+### 2026-12-10: local HF+: 768000 Hz with the shift against 384000 Hz low IF
+
+The user asked how much FM recordings with the Fs/4 shift (768000 Hz, zero IF) and without it (384000 Hz, low IF) differ, measured on the local HF+ (firmware R6.0.1-CD, which accepts 384000 Hz and treats it as low IF: no "device tuned for" line). `-t airspyhf -c freq=F,srate=R -v -W`, 20 s per run, the two rates alternated twice per station (768000, 384000, 768000, 384000), on 82.5, 89.7 and 90.5 MHz. All 12 runs were stereo with no dropped blocks or samples. A WAV tool (`work/spyserver-harness/wavstat.cpp`) analyzed each file after the first 3 s: RMS of M = (L+R)/2 and S = (L-R)/2, and band levels over 2048-sample frames. The 5th percentile of the frame levels in a high band approximates the noise floor in quiet passages.
+
+| Run (MHz, rate, repeat) | IF (median) | Pilot (median) | RMS M | RMS S | S, 10-15 kHz, p5 | M, 10-15 kHz, p5 |
+|---|---|---|---|---|---|---|
+| 82.5, 768000, 1 | -16.4 dB | 0.1029 | -19.38 | -31.27 | -61.2 | -59.4 |
+| 82.5, 384000, 1 | -16.8 dB | 0.1026 | -20.14 | -32.46 | -61.4 | -59.3 |
+| 82.5, 768000, 2 | -16.6 dB | 0.1068 | -26.16 | -41.04 | -86.2 | -86.7 |
+| 82.5, 384000, 2 | -16.9 dB | 0.1049 | -24.97 | -63.56 | -86.3 | -83.4 |
+| 89.7, 768000, 1 | -31.1 dB | 0.0950 | -16.53 | -22.27 | -51.3 | -47.3 |
+| 89.7, 384000, 1 | -31.5 dB | 0.0949 | -16.85 | -21.92 | -51.4 | -46.6 |
+| 89.7, 768000, 2 | -31.1 dB | 0.0949 | -17.05 | -22.94 | -53.3 | -46.8 |
+| 89.7, 384000, 2 | -31.4 dB | 0.0951 | -16.46 | -22.58 | -51.2 | -46.9 |
+| 90.5, 768000, 1 | -26.3 dB | 0.1025 | -19.05 | -30.91 | -78.2 | -78.9 |
+| 90.5, 384000, 1 | -26.7 dB | 0.1026 | -18.50 | -32.16 | -75.7 | -76.6 |
+| 90.5, 768000, 2 | -26.3 dB | 0.1030 | -18.65 | -31.73 | -74.5 | -75.7 |
+| 90.5, 384000, 2 | -26.6 dB | 0.1022 | -18.70 | -31.33 | -75.4 | -76.0 |
+
+Audio levels are in dBFS.
+
+Observations:
+
+- No difference beyond the run-to-run variation of the program material. The noise estimates agree where the program allows a comparison: 82.5 MHz repeat 2 had quiet passages at both rates (S, 10-15 kHz: -86.2 against -86.3 dBFS), and 89.7 MHz gives -51.3 and -53.3 against -51.4 and -51.2 dBFS. Large differences, such as the S level of 82.5 MHz repeat 2 (-41.04 against -63.56 dBFS), come from the program (a mono passage), not from the rate.
+- The IF level is 0.3 to 0.4 dB higher at 768000 Hz at every station; the pilot level is the same.
+- Decoding takes 0.5 ms per 5.3 ms block at 768000 Hz (about 9 percent of real time) and 0.7 ms per 10.7 ms block at 384000 Hz (about 7 percent).
+- The ppm values of 20 s runs had not settled (from -0.82 to +1.44 at 89.7 MHz), so they were not compared.
+- Limits: the runs were one after another, so the program material differs; distortion and stereo separation were not measured.
+
+Together with the IQ spectrum above, this shows no benefit of the Fs/4 shift on an HF+ at 768000 Hz: libairspyhf already removes the DC. The shift doubles the IQ rate (and the network rate on a SpyServer) and costs more CPU. Whether to treat HF+ servers as low IF (no automatic shift and no DC spike warning, with the zero-IF rule kept for RTL-SDR and unknown device types) is for the user to decide; see `doc/spyserver-zeroif-design.md`, section 10.
+
+### 2026-12-10: local HF+: AM at 768000 Hz with the shift against 384000 Hz low IF
+
+The same comparison as the previous entry, in AM, at the user's request: `-m am -f wide -t airspyhf -c freq=F,srate=R -v -W` (filter plus or minus 9 kHz), 20 s per run, the two rates alternated twice per station (768000, 384000, 768000, 384000), on 594, 810, 954 and 1134 kHz and 6055 kHz. At 768000 Hz the device was tuned 192000 Hz below each station (IF decimation 16); at 384000 Hz it was low IF (IF decimation 8). Both rates demodulated at 48000 Hz. All 20 runs had no dropped blocks or samples. AM writes mono WAV files; `wavstat` was extended to read them. Levels are medians after the AGC settles (status lines after the 15th); audio bands are from the WAV files after the first 3 s, as the median and 5th percentile (p5) over 2048-sample frames. The p5 values come from quiet passages and approximate the noise floor.
+
+| Station | IF (dB), runs 768k / 384k / 768k / 384k | Audio RMS (dBFS) | 5-10 kHz p5 (dBFS) | 10-15 kHz p5 (dBFS) |
+|---|---|---|---|---|
+| 594 kHz | -59.7 / -59.4 / -59.8 / -59.4 | -20.48 / -20.57 / -20.67 / -20.75 | -57.9 / -58.0 / -57.4 / -58.0 | -103.9 / -104.0 / -103.3 / -104.8 |
+| 810 kHz | -38.2 / -37.2 / -38.0 / -39.0 | -17.72 / -17.83 / -17.53 / -18.13 | -44.8 / -42.5 / -40.1 / -44.0 | -106.4 / -105.3 / -104.2 / -105.1 |
+| 954 kHz | -34.6 / -34.2 / -34.8 / -34.2 | -21.49 / -20.58 / -21.63 / -21.50 | -73.5 / -71.7 / -74.5 / -74.5 | -108.4 / -108.5 / -108.4 / -108.5 |
+| 1134 kHz | -59.0 / -58.5 / -58.9 / -58.2 | -20.05 / -20.08 / -19.87 / -19.44 | -55.3 / -54.9 / -54.3 / -52.8 | -98.8 / -98.1 / -98.3 / -98.3 |
+| 6055 kHz | -50.1 / -54.8 / -57.0 / -61.9 | -19.41 / -20.32 / -20.32 / -21.01 | -65.9 / -63.1 / -60.4 / -61.6 | -107.9 / -107.2 / -105.4 / -105.8 |
+
+Observations:
+
+- No difference beyond the variation of the program material and the propagation. The noise estimates in 5-10 kHz agree within the run-to-run spread at every station (594 kHz: -57.9 and -57.4 dBFS at 768000 Hz against -58.0 and -58.0 dBFS at 384000 Hz). Outside the audio filter (10-15 kHz) the levels agree within 1.5 dB.
+- The audio RMS agrees within about 1 dB, with no pattern by rate; the AGC follows the IF level.
+- The IF level on medium wave was 0.3 to 0.7 dB lower at 768000 Hz at 594, 954 and 1134 kHz, with no consistent sign at 810 kHz (in FM it was 0.3 to 0.4 dB higher at 768000 Hz). A small level offset between the two paths, not a quality difference.
+- 6055 kHz was fading: the IF level fell from about -50 to -62 dB over the four runs and moved by 8 to 25 dB within each run, so its levels cannot be compared. Its noise estimates are similar at both rates.
+- Decoding took about 2 percent of real time at both rates (0.1 ms per 5.3 ms block at 768000 Hz, 0.2 ms per 10.7 ms block at 384000 Hz).
+- Limits: the runs were one after another; distortion was not measured and the recordings were not listened to.
+
+This extends the FM result to AM, on medium wave and at 6055 kHz: the Fs/4 shift at 768000 Hz gives no measurable benefit on an HF+ over 384000 Hz low IF.

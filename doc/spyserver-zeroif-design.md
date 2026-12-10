@@ -8,6 +8,10 @@ Written 2026-12-09 against `dev` at
 questions (section 8.1): all yes. Decision 1 (R2/Mini) was then reversed
 by the user after a survey of libairspy and the Airspy firmware (section
 2.4): R2/Mini servers are low IF and get no shift by default.
+Real-server tests of section 7.2, items 2 and 3, an IQ spectrum check and
+local comparisons in FM and AM were done on 2026-12-10. They found no DC spike on an
+HF+ at 768000 Hz and no benefit of the shift there (section 10); whether
+to treat HF+ servers as low IF is open.
 
 ## 1. Purpose
 
@@ -336,10 +340,14 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
    if the user agrees): an FM run with the shift, compared with a local
    `-t airspyhf srate=768000` run at the same frequency (level, stereo
    lock, ppm), as in item 4.
+   Done 2026-12-10 (server D at 768000 Hz): the audio agrees within
+   0.03 dB, both stereo; see the design memo, section 11.
 3. **Device center at decimation > 0:** with control, connect a second
    client so that a CLIENT_SYNC reports the device center. Confirm that
    it equals the IQ center at decimation 1 and 2 as well. Rule 3 depends
    on this.
+   Done 2026-12-10: device center = IQ center at decimations 0, 1 and
+   2, except near the ends of the frequency range (section 10).
 4. **Item 2 (RTL-SDR server):** FM and AM with the shift. Record the
    device center against the IQ center, to see whether the server applies
    its own offset (see section 8.2, item 2).
@@ -376,6 +384,8 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
    removes the DC offset at rates above 650000 Hz and shifts the IF by
    5 kHz. The local `AirspyHFSource` applies the Fs/4 shift at these
    rates anyway, so the plan follows it. Test 7.2 item 2 confirms it.
+   Result (2026-12-10, section 10): no DC spike at 768000 Hz on server D
+   or on a local HF+, so the shift avoids nothing on HF+.
 2. **Server-side offset.** If a server already offsets the device center
    from the IQ center for zero-IF devices, by some X, the spike would be
    `|X - Fs_iq / 4|` from the station after the shift. Server D (HF+)
@@ -386,6 +396,9 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
    control" was seen on server D only. If the server places the device
    center elsewhere at higher decimations, rule 3 still works as long as
    the spike is not near the station. Test 7.2 item 3.
+   Result (2026-12-10): equal at decimations 0 to 2 on server D, except
+   near the ends of the range, where the device center stays inside the
+   device limits (section 10).
 4. **Sequence gaps.** `FourthConverterIQ` keeps its phase across blocks
    but not across lost IQ messages. A gap whose length is not a multiple
    of 4 samples adds a phase step to the converted stream. The gap itself
@@ -414,3 +427,177 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
    plan moved from `work/` to `doc/`; committed to `dev` at the user's
    request.
 6. Run the other real-server tests in 7.2 as servers become available.
+   Items 2 and 3 done 2026-12-10 (section 10); items 4, 5 and 6 need an
+   RTL-SDR server, an R2/Mini server and a slow link.
+7. Open: the user decides whether HF+ servers become low IF (section
+   10.2).
+
+## 10. Results (2026-12-10)
+
+### 10.1 Tests
+
+Details and tables are in the design memo
+(`doc/spyserver-source-design.md`), section 11, entries of 2026-12-10.
+Server D was an HF+ at a base rate of 768000 Hz; the local HF+ has
+firmware R6.0.1-CD.
+
+1. **7.2 item 2:** server D with the shift (IQ center 82308000 Hz for
+   82.5 MHz) against a local `-t airspyhf srate=768000` run at the same
+   time: audio RMS and peak within 0.03 dB, both stereo. The SpyServer
+   run lost 3 IQ messages at the start, probably because both decoders
+   started at the same moment; two runs alone had no loss.
+2. **7.2 item 3:** with control, the device center equaled the requested
+   IQ center at decimations 0, 1 and 2 (82308000, 82404000 and 82452000
+   Hz), read through a second client. Near the ends of the frequency
+   range this does not hold: at decimation 3 an IQ center of 50000 Hz
+   was accepted while the device center stayed at its minimum, 330000 Hz
+   (`MaximumBandwidth` / 2). An IQ center outside the window is ignored
+   without notice. Rule 3 holds wherever the client can tune.
+3. **DC spike at 768000 Hz (risk 8.2, item 1):** IQ captures from server
+   D and from the local HF+ (3 s at 81.0, 82.308, 83.7, 105, 106 and 107
+   MHz) show no spike at DC: at the quiet frequencies (105 to 107 MHz)
+   the DC bins are within about 1 dB of the noise floor. Both sources
+   show a residue 2 to 3 dB over the floor at +5 kHz, where libairspyhf's
+   5 kHz offset puts the hardware DC after its DC removal. SpyServer
+   therefore delivers the HF+ stream after libairspyhf's DC removal.
+4. **Local A/B, shift against no shift:** the local HF+ at 768000 Hz
+   (zero IF, Fs/4 shift) and at 384000 Hz (low IF), alternated twice per
+   station on 82.5, 89.7 and 90.5 MHz, 20 s each. No difference in the
+   audio beyond the variation of the program material; the noise
+   estimate in quiet passages agreed (-86.2 against -86.3 dBFS in the
+   10 to 15 kHz band of L-R at 82.5 MHz). The IF level was 0.3 to 0.4 dB
+   higher at 768000 Hz. Decoding took about 9 percent of real time at
+. **Local A/B in AM:** the same comparison with `-m am -f wide` on 594,
+   810, 954 and 1134 kHz and 6055 kHz, alternated twice, 20 s each. No
+   difference beyond the program material and the propagation; the noise
+   estimate in quiet passages agreed (-57.9 and -57.4 against -58.0 and
+   -58.0 dBFS in 5 to 10 kHz at 594 kHz). The IF level was 0.3 to 0.7
+   dB lower at 768000 Hz on medium wave. 6055 kHz was fading, so its
+   levels were not compared. Decoding took about 2 percent of real time
+   at both rates.
+
+### 10.2 Open decision
+
+On an HF+ at 768000 Hz the Fs/4 shift avoids no DC spike and makes no
+measurable difference in the audio, but it doubles the IQ rate (and the
+network rate) and costs more CPU. A possible change, for the user to
+decide:
+
+- Treat HF+ servers (`DeviceType::AirspyHF`) as low IF at every base
+  rate, like R2/Mini: no automatic shift, and no DC spike warning. The
+  zero-IF rule (rule 1) then covers RTL-SDR and unknown device types
+  only. `ifshift=on` stays available.
+- The evidence covers one HF+ server and one local unit. The IQ
+  captures are VHF only (81 to 107 MHz, 3 s each); the audio
+  comparisons cover FM (82.5 to 90.5 MHz) and AM on medium wave and at
+  6055 kHz, on the local unit only.
+- Without the shift, the +5 kHz residue of 10.1, item 3 lands 5 kHz
+  from the carrier. Its estimated effect on the audio is below.
+
+#### Effect of the +5 kHz residue (estimate)
+
+An estimate, not a measurement, of what the +5 kHz residue of 10.1,
+item 3 does to the received audio. It matters for the change above:
+without the shift, the station sits at the IQ center and the residue is
+5 kHz from the carrier.
+
+**Definition.** "re receiver noise" means relative to the receiver
+noise in the same audio band. The receiver noise is the noise floor of
+the IQ stream away from any signal: about -141 dBFS per Hz on the local
+unit at 105 to 107 MHz, from the HF+ front end and ADC and the noise the
+antenna picks up. After demodulation it is the hiss in the audio. "-9 dB
+re receiver noise in the band" means that the residue's audio power in
+that band is 9 dB below the hiss power in the same band. The residue and
+the receiver noise are both small disturbances on the same carrier and
+scale alike with the carrier level, so the ratio does not depend on the
+station's strength (above the FM threshold). On medium wave and HF the
+noise actually heard is mostly atmospheric and man-made noise, well
+above this floor, so the figures are the worst case there.
+
+**Size of the residue.** The residue's total power is the sum of the
+excess over the floor in the 7 bins around +5 kHz. Relative to the noise
+density N0 (a²/N0):
+
+| | 105 MHz | 106 MHz | 107 MHz |
+|---|---|---|---|
+| Local HF+ | 24.5 dB·Hz | 24.1 dB·Hz | 23.9 dB·Hz |
+| Server D | 21.8 dB·Hz | 23.4 dB·Hz | 23.7 dB·Hz |
+
+The residue has the power of the receiver noise in a band of 150 to 280
+Hz; on the local unit about -117 dBFS. It is spread over about plus or
+minus 250 Hz around 4969 Hz, not a pure tone. The estimates below use
+a²/N0 = 24 dB·Hz. In a 100 Hz band at 5 kHz the residue's audio line
+is then at a²/(2 N0 x 100 Hz), about +1 dB re receiver noise, in every
+mode.
+
+**With the shift (current code).** The residue is Fs/4 - 5 kHz from the
+station: -187 kHz in FM at 768000 Hz, -19 kHz in AM and NBFM at an IQ
+rate of 96000 Hz. That is outside the channel filters (the AM wide and
+NBFM default IF filters attenuate by more than 99 dB at 9 to 10 kHz). No
+effect in any mode.
+
+**Without the shift (station at the IQ center).** C is the carrier
+level in dBFS.
+
+FM broadcast (50 µs deemphasis, audio to 15 kHz):
+
+| Audio band | Quiet passage, mono | Quiet passage, stereo | Modulated program |
+|---|---|---|---|
+| 0 to 4.5 kHz | nothing | nothing | noise rises < 0.01 dB |
+| 4.5 to 5.5 kHz | line, -9 dB re receiver noise | about -29 dB (L-R noise dominates) | < 0.01 dB |
+| 5.5 to 15 kHz | nothing | pilot products at 14 kHz, about 12 dB below the 5 kHz line | < 0.01 dB |
+| 0 to 15 kHz | -21 dB re receiver noise | about -40 dB | < 0.01 dB |
+
+- Relative to 100 percent modulation (75 kHz), the line is at
+  a² - C - 28.9 dB: -132 dB at C = -14 dBFS (82.5 MHz), -115 dB at
+  C = -31 dBFS (89.7 MHz), -68 dB at the FM threshold (about -78 dBFS,
+  10 dB CNR in 200 kHz).
+- During modulation the station's deviation spreads the residue over
+  about 200 kHz, where it adds noise 29 dB below the receiver noise.
+
+NBFM (default IF filter; audio filter -0.4 dB at 5 kHz and -4.7 dB at
+6 kHz; no deemphasis):
+
+| Audio band | Unmodulated carrier | Voice |
+|---|---|---|
+| 0.3 to 4.5 kHz | nothing | noise rises about 0.05 dB |
+| 4.5 to 5.5 kHz | line, -9 dB re receiver noise | about 0.05 dB |
+| Whole audio band (to about 5.5 kHz) | -11 dB re receiver noise | about 0.05 dB |
+
+- In its critical band (about 700 Hz around 5 kHz), the line is about
+  7.5 dB below the hiss, so it is probably masked. This is the mode
+  closest to audibility.
+- Relative to plus or minus 5 kHz deviation, the line is at a² - C:
+  -28 dB for a carrier at the threshold (about -89 dBFS; the hiss there
+  is 11 dB stronger than the line), -57 dB at C = -60 dBFS.
+
+AM (envelope detection, 100 µs deemphasis, wide filter flat to about
+6 kHz; the line does not spread with modulation):
+
+| Audio band | At any time |
+|---|---|
+| 0 to 4.5 kHz | nothing |
+| 4.5 to 5.5 kHz | line, -9 dB re receiver noise |
+| 5.5 to 8 kHz | nothing |
+| 0 to 8 kHz | about -23 dB re receiver noise |
+
+- Relative to 100 percent modulation at 1 kHz, the line is at
+  a² - C - 9 dB. With the carrier levels of the AM A/B: -92 dB at
+  954 kHz (C about -34 dBFS), -67 dB at 594 and 1134 kHz (about
+  -59 dBFS), -64 to -55 dB at 6055 kHz (-50 to -62 dBFS), and about
+  -50 dB in the deepest fades seen (-76 dBFS).
+
+**Limits.** a²/N0 comes from 3 s captures at 105 to 107 MHz only, on
+one local unit and server D, at the gain that `airspyhf_rx` and the
+server used. The HF+ has a separate HF front end, and the residue at
+medium wave and HF was not measured. The estimate uses a linear
+small-interferer approximation and treats the residue as a narrow line.
+The FM and NBFM spreading figures assume an even spread over the
+occupied bandwidth. The audibility remark is a rule of thumb; nothing
+was listened to.
+
+**Result.** Without the shift, the residue's worst case is a faint 5 kHz
+line under the hiss of an unmodulated NBFM carrier. In FM and AM it is
+21 dB or more below the receiver noise over the audio band. It affects
+no audio band other than 4.5 to 5.5 kHz, and modulation masks or
+spreads it.
