@@ -13,7 +13,8 @@ local comparisons in FM and AM were done on 2026-12-10. They found no DC spike o
 HF+ at 768000 Hz and no benefit of the shift there (section 10); whether
 to treat HF+ servers as low IF is open. Decided on 2026-12-10: HF+
 servers get no shift by default; plan in section 11. Implemented
-and tested on 2026-12-10 (section 11.6).
+and tested on 2026-12-10 (section 11.6). Section 7.2, item 5 (an Airspy R2
+server) was done on 2026-12-11: no spike at the IQ center (section 12).
 
 ## 1. Purpose
 
@@ -105,6 +106,9 @@ firmware (`airspyone_firmware`) on GitHub:
   analog path, which would land at the IQ center.
 - SpyServer is not open source, so whether it uses libairspy's conversion
   is not confirmed. Test 7.2 item 5 checks it.
+  Result (2026-12-11, section 12): no line at the IQ center of an R2
+  server at 83.25, 300 and 600 MHz, consistent with libairspy's
+  conversion.
 
 The local `-t airspy` source asks for `AIRSPY_SAMPLE_FLOAT32_IQ`
 (`sfmbase/AirspySource.cpp:123`), that is, this conversion, and applies
@@ -362,6 +366,9 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
    frequency and the audio. It confirms that the server's IQ stream has
    no spike at the center (section 2.4), that is, that SpyServer keeps
    libairspy's conversion. If a spike shows up, revisit rule 1.
+   Done 2026-12-11 (server D as an Airspy R2 at 10000000 Hz): no spike;
+   rule 1 stands. An 8 kHz comb around the IQ center was found instead;
+   see section 12.
 6. **Item 11 (slow link):** repeat with the doubled rate.
 
 ## 8. Decisions and risks
@@ -869,3 +876,133 @@ and 7, without the DC spike warning; the startup tone of item 8 remains
 in AM, as documented in the README. Server D at 384000 Hz was not
 retested: the change does not affect a low-IF server (rule 1), and the
 harness covers it (`hfplus384()`).
+
+## 12. Airspy R2 server results (2026-12-11)
+
+Server D was reconfigured as an Airspy R2 (device type "Airspy One",
+base rate 10000000 Hz, int16, gain index 7 set by the server, control
+allowed, protocol 2.0.1922). The server's `initial_gain` setting was 7
+(reported by the user), so all runs here used gain index 7; the client
+does not change the gain. All runs used a scratch build of `e9e2178`.
+The R2 code path is unchanged since `4182412`.
+
+### 12.1 Startup and rates
+
+| Mode | `ifshift` | IQ rate | IQ center | Startup line |
+|---|---|---|---|---|
+| FM | `auto` | 625000 Hz (10000000 / 2^4) | `freq` | low-IF server; Fs/4 shift off |
+| FM | `on` | 1250000 Hz (10000000 / 2^3) | `freq` - 312500 | Fs/4 shift on, IQ center 82187500 Hz |
+| AM | `auto` | 78125 Hz (10000000 / 2^7) | `freq` | low-IF server; Fs/4 shift off |
+| AM | `on` | 156250 Hz (10000000 / 2^6) | `freq` - 39062 | Fs/4 shift on, IQ center 299960938 Hz |
+
+The FM rates are those of the cost table in section 5. At 156250 Hz, Fs/4
+is 39062.5 Hz and the IQ center is 0.5 Hz off, as allowed in
+`choose_decimation()`; this is the first real-server run of that case.
+No run printed a warning, and no run dropped samples, including FM at
+1250000 Hz (40 Mb/s).
+
+### 12.2 FM at 82.5 MHz (7.2 item 5, A/B)
+
+30 s runs in the order `auto`, `on`, `auto`, `on`, then `srate=1250000`
+without the shift, `auto`, `on`, `srate=1250000`. M = (L+R)/2,
+S = (L-R)/2; levels from the WAV files after the first 3 s.
+
+| Run | IQ rate | Shift | IF median | ppm median | S - M (RMS) | S/M 50-200 Hz | S/M 200-1000 Hz | S/M 1-5 kHz |
+|---|---|---|---|---|---|---|---|---|
+| `auto` 1 | 625000 | no | -35.3 dB | -0.36 | -34.0 dB | -36.6 dB | -39.0 dB | -27.5 dB |
+| `on` 1 | 1250000 | yes | -35.2 dB | -0.32 | -36.0 dB | -43.0 dB | -41.2 dB | -30.1 dB |
+| `auto` 2 | 625000 | no | -35.5 dB | -0.37 | -33.3 dB | -35.3 dB | -39.1 dB | -27.1 dB |
+| `on` 2 | 1250000 | yes | -35.2 dB | -0.32 | -36.7 dB | -43.7 dB | -42.1 dB | -30.6 dB |
+| `srate=1250000` 1 | 1250000 | no | -35.5 dB | -0.37 | -33.8 dB | -36.7 dB | -39.3 dB | -28.9 dB |
+| `auto` 3 | 625000 | no | -35.3 dB | -0.38 | -34.7 dB | -37.7 dB | -39.7 dB | -29.3 dB |
+| `on` 3 | 1250000 | yes | -35.2 dB | -0.32 | -37.7 dB | -42.1 dB | -42.5 dB | -31.5 dB |
+
+- All runs locked stereo, with `SDRdrop=0`. The IF level and ppm agree
+  within 0.3 dB and 0.06 ppm. The M levels differ only with the program.
+- The second `srate=1250000` run caught a stereo program (S at -33.7
+  dBFS) and is left out.
+- With the shift, S is 2 to 3 dB lower in RMS, 5 to 8 dB lower at 50-200
+  Hz and 2 to 3 dB lower at 200-5000 Hz. The run at 1250000 Hz without
+  the shift matches `auto`, so the difference follows the shift, not
+  the IQ rate.
+- The coherent M-to-S transfer (`wavxt`: |H|^2 of S against M) is -46 to
+  -55 dB at 200-1000 Hz in all runs and does not depend on the shift.
+  The extra S without the shift is therefore noise, not crosstalk from
+  the program.
+- The S noise is about 60 dB below the program and probably inaudible.
+
+### 12.3 IQ center (7.2 item 5, spectrum)
+
+IQ captures with `iqcap` (control taken, float format), 4 to 8 s each,
+analyzed with `iqspec`, `iqband` (power within +-200 Hz of DC over the
+floor) and `iqlines` (lines over the floor):
+
+| Frequency | Decimation | DC bins over floor | Excess power within +-200 Hz |
+|---|---|---|---|
+| 83.25 MHz | 4 (625000 Hz) | -3 to +0 dB | -110.8 dBFS (floor -131.6 dBFS/Hz) |
+| 83.25 MHz | 3 (1250000 Hz) | -2 to +1 dB | -110.3 dBFS (floor -131.0 dBFS/Hz) |
+| 300 MHz | 4 | -4 to +0 dB | -112.6 dBFS (floor -133.3 dBFS/Hz) |
+| 600 MHz | 4 | -3 to +1 dB | -111.2 dBFS (floor -133.4 dBFS/Hz) |
+
+The excess power equals the noise in 400 Hz (about -105 dBFS), so there
+is no line at the IQ center. SpyServer's R2 stream behaves as libairspy's
+conversion predicts (section 2.4), and rule 1 (R2/Mini are low IF, no
+shift by default) stands.
+
+83.2 MHz, the first choice of an empty channel, carries a weak FM
+station: a carrier within +-100 Hz of DC at -69.5 dBFS in quiet frames.
+Retuning to 83.25 MHz moved it to -50 kHz, which separated it from a
+device line.
+
+**8 kHz comb.** At 300 and 600 MHz the same lines appear, symmetric
+about the IQ center, at about +-8.0, 16.0, 24.0, 32.0, 40.0, 88.0, 96.0,
+176.0, 184.0 and 272.0 kHz (the 9.5 Hz bins read 8001.3, 16002.7 Hz and
+so on), each -101 to -109 dBFS with the same level at both frequencies.
+The device or the server makes them. 8000 Hz is the USB 2.0 microframe
+rate, which may be the source; this is not confirmed. 300 MHz also had a
+line at -839 Hz (-98 dBFS) and 600 MHz one at -1669 Hz (-99 dBFS);
+these differ by frequency and were not studied.
+
+Without the shift, the comb lines out to +-40 kHz fall inside an FM
+station's channel; with the shift the comb centers 312.5 kHz from the
+station, outside the 384000 Hz demodulator band. This is the likely
+cause of the S noise difference in 12.2, but it is not proven: the shift
+also moves the station within the tuner's IF.
+
+### 12.4 AM at 300 MHz (empty channel)
+
+12 s each. `auto`: 78125 Hz, IQ center `freq`. `on`: 156250 Hz, IQ
+center 299960938 Hz. Both decode noise without errors; the audio noise
+spectra agree within 0.4 dB in every band (the AGC normalizes the
+level). The IF median is -90.3 dB with `auto` and -91.9 dB with `on`;
+the -839 Hz line is inside the channel without the shift.
+
+### 12.5 Device center from a second client (7.2 item 3, R2)
+
+With airspy-fmradion holding control at 82.5 MHz, `probe` connected as a
+second client (control 0, decimation 5) and received CLIENT_SYNC with
+device center = IQ center = 82500000 Hz (`auto`, decimation 4) and
+82187500 Hz (`on`, decimation 3). The first client printed no warning.
+The frequency range offered to the second client narrowed over three
+syncs to a single point (82500000-82500000 Hz with `auto`), so it could
+not tune elsewhere.
+
+### 12.6 Other observations
+
+- During one capture the server dropped the connection mid-stream, and
+  the next handshake failed. It accepted connections again seconds later
+  and the captures were repeated without trouble. The cause is unknown.
+- The device frequency range in CLIENT_SYNC depends on the decimation
+  (28000000-1796000000 Hz before the settings, 24250000-1799750000 Hz at
+  decimation 4, 24500000-1799500000 Hz at decimation 3).
+
+### 12.7 Conclusion
+
+No change to the code. R2 servers keep no shift by default; the spike
+the shift avoids does not exist on them. `ifshift=on` removes the 8 kHz
+comb from an FM channel and lowers the S noise by a few dB at 40 Mb/s
+instead of 20 Mb/s; the README already says that `on` forces the
+shift on any server. The README does not mention the comb; whether to
+add a note is the user's choice.
+Items 4 (RTL-SDR server) and 6 (slow link) of 7.2 remain open, as does
+an Airspy Mini server.
