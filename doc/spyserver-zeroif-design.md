@@ -15,6 +15,9 @@ to treat HF+ servers as low IF is open. Decided on 2026-12-10: HF+
 servers get no shift by default; plan in section 11. Implemented
 and tested on 2026-12-10 (section 11.6). Section 7.2, item 5 (an Airspy R2
 server) was done on 2026-12-11: no spike at the IQ center (section 12).
+Section 7.2, item 4 (an RTL-SDR server) was done on 2026-12-11 as well:
+no DC spike either, as the server removes DC; the user kept the shift
+on by default for RTL-SDR servers (section 13).
 
 ## 1. Purpose
 
@@ -361,6 +364,9 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
 4. **Item 2 (RTL-SDR server):** FM and AM with the shift. Record the
    device center against the IQ center, to see whether the server applies
    its own offset (see section 8.2, item 2).
+   Done 2026-12-11 (server D as an RTL-SDR at 1536000 Hz, uint8 forced):
+   device center = IQ center, no server offset; the IQ stream has no DC
+   spike. See section 13.
 5. **Item 1 (R2/Mini server):** an A/B test with `ifshift=auto` (no
    shift) and `ifshift=on`, comparing the spectrum near the station
    frequency and the audio. It confirms that the server's IQ stream has
@@ -370,6 +376,9 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
    rule 1 stands. An 8 kHz comb around the IQ center was found instead;
    see section 12.
 6. **Item 11 (slow link):** repeat with the doubled rate.
+   Partly done 2026-12-11: on the RTL-SDR server the doubled rate is
+   12.3 Mb/s (uint8, 768000 Hz) with no loss (section 13.7); a real
+   slow link is still untested.
 
 ## 8. Decisions and risks
 
@@ -407,6 +416,8 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
    showed no offset; RTL-SDR is untested (7.2 item 4). With control, no
    CLIENT_SYNC shows the device center, so the warning cannot catch this
    case.
+   Result (2026-12-11, section 13.2): an RTL-SDR server showed no offset
+   either (device center = IQ center at decimations 1, 2 and 4).
 3. **Decimation > 0.** "The device center equals the IQ center with
    control" was seen on server D only. If the server places the device
    center elsewhere at higher decimations, rule 3 still works as long as
@@ -934,8 +945,8 @@ S = (L-R)/2; levels from the WAV files after the first 3 s.
 ### 12.3 IQ center (7.2 item 5, spectrum)
 
 IQ captures with `iqcap` (control taken, float format), 4 to 8 s each,
-analyzed with `iqspec`, `iqband` (power within +-200 Hz of DC over the
-floor) and `iqlines` (lines over the floor):
+analyzed with `iqspec`, `iqband` (power within +-200 Hz of DC over a
+floor estimate) and `iqlines` (lines over the floor):
 
 | Frequency | Decimation | DC bins over floor | Excess power within +-200 Hz |
 |---|---|---|---|
@@ -944,10 +955,18 @@ floor) and `iqlines` (lines over the floor):
 | 300 MHz | 4 | -4 to +0 dB | -112.6 dBFS (floor -133.3 dBFS/Hz) |
 | 600 MHz | 4 | -3 to +1 dB | -111.2 dBFS (floor -133.4 dBFS/Hz) |
 
-The excess power equals the noise in 400 Hz (about -105 dBFS), so there
-is no line at the IQ center. SpyServer's R2 stream behaves as libairspy's
-conversion predicts (section 2.4), and rule 1 (R2/Mini are low IF, no
-shift by default) stands.
+`iqband` estimates the floor per frame as the median of single-frame
+bins, which is ln 2 of their mean (-1.6 dB). For pure noise it therefore
+reports an excess of about 0.31 of the noise in the band, 5 dB below it:
+here about -110 dBFS against about -105 dBFS of noise in 400 Hz. The
+values in the table are this bias, not a line. (Corrected on 2026-12-11;
+the first version said the excess equals the noise in 400 Hz.) A profile
+without that bias (`iqprof`, the mean density in bands of |f|) shows the
+floor flat within about 1.5 dB from 1 Hz to 1 kHz at 300 and 600 MHz; the
+0 Hz bin alone is 3 to 4 dB low. There is no line at the IQ center.
+SpyServer's R2 stream behaves as libairspy's conversion predicts
+(section 2.4), and rule 1 (R2/Mini are low IF, no shift by default)
+stands.
 
 83.2 MHz, the first choice of an empty channel, carries a weak FM
 station: a carrier within +-100 Hz of DC at -69.5 dBFS in quiet frames.
@@ -1006,3 +1025,151 @@ shift on any server. The README does not mention the comb; whether to
 add a note is the user's choice.
 Items 4 (RTL-SDR server) and 6 (slow link) of 7.2 remain open, as does
 an Airspy Mini server.
+
+## 13. RTL-SDR server results (2026-12-11)
+
+Server D was reconfigured as an RTL-SDR with `device_sample_rate =
+1536000`, `force_8bit = 1` and `initial_gain = 7` (settings reported by
+the user). The server reported device type RTL-SDR, base rate 1536000
+Hz, control allowed, protocol 2.0.1922, and forced the uint8 format. All
+runs used a scratch build of `e9e2178`. No RTL-SDR was attached to the
+client machine, so there was no local comparison.
+
+### 13.1 Startup, rates and format
+
+| Mode | `ifshift` | IQ rate (decimation) | IQ center | Network (uint8) | DC spike warning |
+|---|---|---|---|---|---|
+| FM | `auto` (shift) | 768000 Hz (1) | `freq` - 192000 | 12.3 Mb/s | none |
+| FM | `off` | 384000 Hz (2) | `freq` | 6.1 Mb/s | at startup |
+| FM | `off`, `srate=768000` | 768000 Hz (1) | `freq` | 12.3 Mb/s | at startup |
+| AM | `auto` (shift) | 96000 Hz (4) | `freq` - 24000 | 1.5 Mb/s | none |
+| AM | `off` | 48000 Hz (5) | `freq` | 0.8 Mb/s | at startup |
+| AM | `off`, `srate=96000` | 96000 Hz (4) | `freq` | 1.5 Mb/s | at startup |
+
+- The startup line reads "format uint8 (forced by the server)", and
+  `format=int16` gives "WARNING: SpyServer: server forces IQ format
+  uint8; format=int16 ignored".
+- `srate=list` lists decimations 0 to 8 (1536000 down to 6000 Hz). It
+  prints the list as "ERROR: configuration: SpyServer: available sample
+  rates (Hz): ..." and exits with status 1, which reads like a failure.
+  This is the existing behavior, not changed here.
+
+### 13.2 Device center against IQ center (7.2 item 4, risk 8.2 item 2)
+
+With airspy-fmradion holding control at 82.5 MHz, `probe` connected as a
+second client and received CLIENT_SYNC with device center = IQ center:
+82308000 Hz (FM, shift, decimation 1), 82500000 Hz (FM, `off`,
+decimation 2) and 82476000 Hz (AM, shift, decimation 4). The server adds
+no offset of its own, so with the shift the hardware DC is at Fs/4 from
+the station, as rule 3 assumes. The window of the second client followed
+the rule of `doc/spyserver-protocol.md` with B = 650000 Hz (plus or
+minus 650000 Hz at the handshake, 568750 Hz at decimation 3).
+
+### 13.3 IQ spectrum: no DC spike, uneven floor
+
+IQ captures with `iqcap` (6 s each) at 83.25 MHz and 300 MHz at
+decimations 1, 2 and 4, and at 82.5 MHz at decimations 1 and 2, analyzed
+with `iqprof` (mean density in bands of |f|), `iqspec` and `iqlines`:
+
+- **No DC spike.** At 300 MHz the floor is flat within 0.4 dB from 20 Hz
+  to 50 kHz at 768000 Hz. Only the 0 Hz bin is low, by 3 to 4.5 dB against the bins next to
+  it at 768000, 384000 and 96000 Hz. The mean
+  of I and Q is about -134 dBFS. The server evidently removes DC before
+  streaming; the classic RTL-SDR spike does not reach the client.
+- **Floor rising toward the band edges.** The density at the center is
+  about -107 dBFS/Hz at every rate, but it rises away from the center:
+
+  | IQ rate | Rise over the center |
+  |---|---|
+  | 768000 Hz | +0.7 dB at 50-100 kHz, +1.8 dB at 100-150 kHz, +3.6 dB at 150-250 kHz, +4.5 dB at 250-350 kHz |
+  | 384000 Hz | +1.8 dB at 20-50 kHz, +4.3 dB at 50-100 kHz, +5.9 dB at 100-190 kHz (against 1-2 kHz) |
+  | 96000 Hz | +2.7 dB at 2-5 kHz, +5 dB at 5-10 kHz, +7 dB at 10-20 kHz, +9 dB at 20-48 kHz (against 20-50 Hz) |
+
+  The rise grows as the IQ rate falls, which suggests the server's 8-bit
+  requantization with its noise pushed toward the band edges. This is
+  not confirmed; a run with `force_8bit = 0` would show it.
+- With the shift the channel sits where the floor is higher: +3.6 dB for
+  FM at +192 kHz, about +9 dB for AM at +24 kHz.
+- Lines: none near the center; one at -11004 Hz (-75 dBFS) at 300 MHz,
+  at every rate. No 8 kHz comb as on the R2 server (section 12.3).
+- The 82.5 MHz station peaks at 0.68 of full scale (total -5 dBFS), so
+  uint8 did not clip.
+
+### 13.4 FM at 82.5 MHz
+
+30 s runs: `auto`, `off`, `auto`, `off`, `off` with `srate=768000`, then
+`auto`, `off`, `auto`, `off` with `srate=768000`. The first `auto` run
+caught a stereo program (S at -50.8 dBFS, S/M about -25 dB in every
+band) and is left out. M = (L+R)/2, S = (L-R)/2.
+
+| Runs | IQ rate | Shift | IF median | ppm median | S/M 50-200 Hz | S/M 200-1000 Hz | S/M 1-5 kHz |
+|---|---|---|---|---|---|---|---|
+| `auto` (3) | 768000 | yes | -5.8 to -6.2 dB | -1.91 to -1.92 | -42.7 to -43.1 dB | -39.8 to -40.3 dB | -29.8 to -30.2 dB |
+| `off` (3) | 384000 | no | -5.2 to -5.5 dB | -1.73 to -1.75 | -39.4 to -41.2 dB | -36.1 to -40.0 dB | -27.3 to -27.7 dB |
+| `off`, `srate=768000` (2) | 768000 | no | -5.1 to -5.4 dB | -1.75 to -1.76 | -41.4, -42.2 dB | -40.0, -38.2 dB | -28.9, -29.5 dB |
+
+- All runs locked stereo with `SDRdrop=0` and no lost messages.
+- S is 1.5 to 3 dB lower with the shift. The no-shift runs at 768000 Hz
+  fall between, so the IQ rate explains part of the difference. The
+  coherent M-to-S transfer (`wavxt`) is -46 to -55 dB in all runs, so
+  the differences are noise. For this strong station (IF about -6 dB)
+  the higher floor at +192 kHz does not show.
+- The ppm differs by about 0.16 (13 Hz at 82.5 MHz) between the shift
+  and no shift, at either IQ rate. The tuner's frequency resolution at a
+  different LO frequency may explain it; not confirmed. The no-shift
+  runs at 384000 Hz also had single blocks reading up to -0.31 ppm.
+- FM decoding took a mean of 0.4 to 0.5 ms per 5.3 ms block.
+
+### 13.5 AM at 300 MHz (empty channel)
+
+12 s each; no AM station was available.
+
+| Run | IQ rate | IQ center | IF median |
+|---|---|---|---|
+| `auto` (shift) | 96000 Hz | 299976000 Hz | -58.2 dB |
+| `off` | 48000 Hz | `freq` | -61.2 dB |
+| `off`, `srate=96000` | 96000 Hz | `freq` | -64.6 dB |
+
+At the same IQ rate the shift raises the IF noise by 6.4 dB, as the
+floor profile of 13.3 predicts. The audio is AGC-normalized noise in all
+three runs. Both `off` runs printed the DC spike warning; no errors.
+
+### 13.6 DC spike warning without control
+
+`iqcap` held control at 82.5 MHz (decimation 2) while airspy-fmradion
+connected as a second client with `ifshift=auto` (768000 Hz). The client
+printed "control not allowed: device center 82500000 Hz; the IQ center
+can be 82175000 to 82825000 Hz at 768000 Hz", then:
+
+| `freq` | IQ center | Warning |
+|---|---|---|
+| 82500000 Hz | 82308000 Hz | "the device center is 0 Hz from the station frequency 82500000 Hz" |
+| 82504000 Hz | 82312000 Hz | "the device center is 4000 Hz from the station frequency 82504000 Hz" |
+| 82550000 Hz | 82358000 Hz | none |
+
+This is the first test of `warn_dc_spike()` through CLIENT_SYNC on a
+real server (only the harness had covered it). All three runs decoded
+stereo with no loss. On this server the spike the warning describes is
+removed by the server (13.3), so the warning is stronger than needed
+here.
+
+### 13.7 Network
+
+No run lost IQ messages or samples; the highest rate was 12.3 Mb/s
+(uint8 at 768000 Hz). This covers the doubled rate of 7.2 item 6 for
+this server, not a slow link.
+
+### 13.8 Decisions (2026-12-11)
+
+- **The shift stays on by default for RTL-SDR servers** (decided by the
+  user). The user's reasons: an RTL-SDR needs a sampling rate of at
+  least about 900 kHz for full performance, and the weak-signal noise
+  floor issue remains. Measured on this server: the server removes the
+  DC spike, and the shift places the channel where the floor is 3.6 dB
+  (FM) to 9 dB (AM) higher; for a strong FM station the shift gave 1.5
+  to 3 dB less S noise. The device itself samples at the server's
+  `device_sample_rate` (1536000 Hz here) whatever the client's
+  decimation.
+- **The DC spike warning text is too harsh** (user's view). It states
+  that the spike "falls inside the audio passband", which this server
+  does not show. Rewording is a later change; not done yet.

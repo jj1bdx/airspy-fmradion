@@ -753,7 +753,7 @@ Build with `-fsanitize=address,undefined` and `-fsanitize=thread` in a scratch b
 
 1. Airspy HF+ server: FM broadcast at the default stage (384 kHz, float); compare audio with a direct `-t airspyhf` run at the same frequency (level, stereo lock, ppm display). **Done 2026-12-09 (server D at 384000 Hz float against a local HF+, FM 82.5 MHz, section 11):** audio within 0.2 dB, stereo locked in both, ppm -0.61 against -0.34 (separate clocks).
 2. Airspy R2/Mini server: FM at the default stage; check CPU and network rate (about 40 Mbit/s at 625 kHz with float, 20 Mbit/s with `format=int16`).
-3. RTL-SDR server: FM and AM; check the real `MaximumSampleRate` and `DecimationStageCount`; check that `auto` selects uint8.
+3. RTL-SDR server: FM and AM; check the real `MaximumSampleRate` and `DecimationStageCount`; check that `auto` selects uint8. **Done 2026-12-11 (server D as an RTL-SDR, section 11):** `MaximumSampleRate` 1536000 (the server's `device_sample_rate`), decimations 0 to 8 offered (`DecimationStageCount` 9, `MinimumIQDecimation` 0); the server forced uint8 (`force_8bit = 1`), so the automatic choice was not exercised; FM and AM decode.
 4. Server with `allow_control` off: confirm `CanControl=0` handling; two simultaneous clients with different frequencies in the window. **Done 2026-12-09 for one client (server D, section 11)**; two clients done 2026-12-09 (server D, section 11): control goes to one client only, so the resend limit was not reached.
 5. WiFi and a remote host: observe sequence gaps and the exit summary; repeat with `format=int16` and `uint8`.
 6. Capture the first exchange with a packet capture to confirm body sizes 48 and 36, and the HELLO name termination. **Done 2026-12-09 (server D, through a `socat` relay):** DEVICE_INFO 48 bytes, CLIENT_SYNC 40 bytes, HELLO name without NUL accepted (section 11).
@@ -1478,3 +1478,16 @@ Server D (HF+, base rate 768000 Hz), with the scratch build:
 - FM 82.5 MHz, default: 384000 Hz (decimation 1), IQ center `freq`, stereo, no warning, `SDRdrop=0`. With `ifshift=on`: 768000 Hz, IQ center 82308000 Hz, stereo, no warning.
 - AM `-f wide`, default: 48000 Hz (decimation 4), IQ center `freq`, no warning; 6055 and 954 kHz decode. The 5 kHz startup tone is there in the first 0.17 s (+28 to +31 dB over the neighboring bins), as with `ifshift=off` before. With `ifshift=on` at 954 kHz: 96000 Hz, IQ center 930000 Hz, no line at the start.
 - After the review changes, FM 82.5 MHz with the default and with `ifshift=off`: the new startup line in both, no warning.
+
+### 2026-12-11: server D as an RTL-SDR (1536000 Hz, uint8 forced)
+
+Server D ran an RTL-SDR with `device_sample_rate = 1536000`, `force_8bit = 1` and `initial_gain = 7` (settings reported by the user); control allowed, protocol 2.0.1922. Scratch build of `e9e2178`; no local RTL-SDR for comparison. Full results: `doc/spyserver-zeroif-design.md`, section 13.
+
+- Startup: "format uint8 (forced by the server)"; `format=int16` gives the forced-format warning. FM with `ifshift=auto`: 768000 Hz (decimation 1), IQ center `freq` - 192000; `ifshift=off`: 384000 Hz with the DC spike warning at startup. AM: 96000 Hz (decimation 4), IQ center `freq` - 24000; `ifshift=off`: 48000 Hz. `srate=list` offers decimations 0 to 8 and prints them as "ERROR: configuration: ..." with exit status 1 (existing behavior).
+- Device center = IQ center with control, read by a second client at decimations 1, 2 and 4: no server-side offset.
+- IQ spectrum (`iqcap`): no DC spike; the 0 Hz bin is 3 to 4.5 dB below its neighbors, so the server removes DC. The noise floor rises away from the center, more at lower IQ rates: +3.6 dB at 150-250 kHz at 768000 Hz, +9 dB at 20-48 kHz at 96000 Hz; possibly the server's 8-bit requantization (not confirmed). With the shift the channel sits in that higher floor.
+- FM 82.5 MHz, 30 s runs: all stereo, no loss. S was 1.5 to 3 dB lower with the shift than without (partly the higher IQ rate); ppm -1.91 against -1.75 with and without the shift (about 13 Hz; cause not confirmed). AM at 300 MHz (empty): with the shift the IF noise was 6.4 dB higher than without at the same rate.
+- First real-server test of the DC spike warning without control: while `iqcap` held control at 82.5 MHz, airspy-fmradion warned at `freq` 82500000 (0 Hz) and 82504000 (4000 Hz) and not at 82550000.
+- No loss at 12.3 Mb/s (uint8 at 768000 Hz).
+
+Decided by the user: the shift stays on by default for RTL-SDR servers (an RTL-SDR needs about 900 kHz or more for full performance, and the weak-signal noise floor issue remains). The DC spike warning text ("its DC spike falls inside the audio passband") is harsher than needed and will be reworded later.
