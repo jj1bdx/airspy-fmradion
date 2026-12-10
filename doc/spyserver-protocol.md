@@ -49,7 +49,7 @@ The header's protocol version constant is 2.0.1700, packed as `(major << 24) | (
 Header: `{ProtocolID, MessageType, StreamType, SequenceNumber, BodySize}`.
 
 - `ProtocolID` carries the server's protocol version. Clients usually check only that major and minor match.
-- `MessageType`: the low 16 bits are the type; SDR++ masks off the upper 16 bits as flags.
+- `MessageType`: the low 16 bits are the type; SDR++ masks off the upper 16 bits as flags. In IQ messages of SpyServer 2.0.1922 the upper 16 bits carry the digital gain applied to that message, in dB (see "Gain values").
 - `SequenceNumber` counts per stream. The server drops data for a slow client rather than blocking the device, so a gap means lost data.
 
 | Message type | Value |
@@ -68,7 +68,7 @@ Stream types are bit values: status 0, IQ 1, AF 2, FFT 4. Streaming modes combin
 
 Stream formats: invalid 0, uint8 1, int16 2, int24 3, float 4, DINT4 5. DINT4 packs two 4-bit FFT bins per byte.
 
-An RTL-SDR server with `force_8bit = 1` in `spyserver.config` reported uint8 as `ForcedIQFormat` and streamed uint8 whatever `IQ_FORMAT` the client sent (2026-12-11). At low IQ rates its uint8 noise floor was not flat: at 96000 Hz the density rose by about 9 dB from the center to the band edges, at 768000 Hz by about 4 dB; the cause (for example, requantization to 8 bits with shaped noise) is not confirmed.
+An RTL-SDR server with `force_8bit = 1` in `spyserver.config` reported uint8 as `ForcedIQFormat` and streamed uint8 whatever `IQ_FORMAT` the client sent (2026-12-11). At low IQ rates its uint8 noise floor was not flat: at 96000 Hz the density rose by about 9 dB from the center to the band edges, at 768000 Hz by about 4 dB. This matches the error feedback of the integer formats (see "Gain values"): the shaped quantization noise of uint8 rises toward the band edges and matters more at lower IQ rates, where the receiver noise in the band is lower.
 
 AF streaming is defined in the header, but as far as I know SpyServer serves only IQ and FFT in practice. Demodulation happens on the client.
 
@@ -149,8 +149,15 @@ On an Airspy HF+ server at 768000 Hz (`MaximumBandwidth` 660000, B = 330000), th
 Measured on an Airspy HF+ server (FM at 82.5 MHz, decimation 1):
 
 - `GAIN` is an index from 0 to `MaximumGainIndex` (8; `GainStageCount` was 0). Each step changes the IQ level by 6.0 dB; index 8 gives the highest level. This matches the HF+ attenuator, with index n giving (8 - n) x 6 dB of attenuation. The server reported gain 10 in `CLIENT_SYNC`, above `MaximumGainIndex`, with the same level as index 8; whether 10 means AGC is not known. The server set gain 10 again for the next client.
-- `IQ_DIGITAL_GAIN` is per client and is about 1.0 dB per unit: 0 is the same as not sending it, 10 gives +10.1 dB, and 16 gives +16.0 dB. It applies to every IQ format (float, int24, int16 and uint8 each rose by 9.6 to 10.4 dB at 10). At 20 the int16 samples clip at full scale.
-- The digital gain is evidently applied before the samples are converted to the stream format, so it matters for the narrow formats. On an Airspy HF+ server at 384000 Hz (AM rate 48000 Hz, IF about -50 dB; 2026-12-11), uint8 without digital gain lost up to 10 dB of signal-to-noise ratio against float, and 30 to 40 units recovered it; int16 lost nothing with or without the gain, because the receiver noise was above its quantization noise.
+- `IQ_DIGITAL_GAIN` is per client and is about 1.0 dB per unit: 0 is the same as not sending it, 10 gives +10.1 dB, and 16 gives +16.0 dB. It applies to every IQ format (float, int24, int16 and uint8 each rose by 9.6 to 10.4 dB at 10). At 20 the int16 samples reached full scale (but see below: int16 wraps around rather than clipping).
+- Details of `IQ_DIGITAL_GAIN` in SpyServer 2.0.1922:
+  - The value is a signed 32-bit gain in whole dB; the amplitude factor is `10^(g/20)`. Negative values attenuate. The server does not check the range, and a very large value overflows the factor.
+  - The default is 0 until the client sends the setting. It applies only to that client's IQ stream (not to the device, its gain, or the FFT stream), needs no control, and takes effect with the next IQ message.
+  - `-1` selects an automatic mode: for each IQ message the server applies the largest whole-dB gain (0 to 150 dB) that keeps the message's peak at or below full scale. It never attenuates.
+  - The gain applied to a message is in the upper 16 bits of its `MessageType`. In automatic mode it changes from message to message, so a client that needs a steady level must divide each message by `10^(g/20)`.
+  - Out-of-range samples: uint8 (and the 1-, 2- and 4-bit formats, which the public header does not list) clip at full scale; int16 and int24 wrap around (a sample past full scale changes sign); float is not limited. A manual gain with int16 or int24 therefore needs headroom.
+  - The integer formats are rounded with first-order error feedback, which shapes the quantization noise: it is lowest near 0 Hz and rises toward the band edges. The uint8 scale is 127 per unit of full scale, not 128 (0.07 dB).
+- The digital gain is applied before the samples are converted to the stream format, so it matters for the narrow formats. On an Airspy HF+ server at 384000 Hz (AM rate 48000 Hz, IF about -50 dB; 2026-12-11), uint8 without digital gain lost up to 10 dB of signal-to-noise ratio against float, and 30 to 40 units recovered it; int16 lost nothing with or without the gain, because the receiver noise was above its quantization noise.
 
 ## FFT stream and security
 

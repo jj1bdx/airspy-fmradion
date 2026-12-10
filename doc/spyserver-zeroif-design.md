@@ -1088,9 +1088,14 @@ with `iqprof` (mean density in bands of |f|), `iqspec` and `iqlines`:
   | 384000 Hz | +1.8 dB at 20-50 kHz, +4.3 dB at 50-100 kHz, +5.9 dB at 100-190 kHz (against 1-2 kHz) |
   | 96000 Hz | +2.7 dB at 2-5 kHz, +5 dB at 5-10 kHz, +7 dB at 10-20 kHz, +9 dB at 20-48 kHz (against 20-50 Hz) |
 
-  The rise grows as the IQ rate falls, which suggests the server's 8-bit
-  requantization with its noise pushed toward the band edges. This is
-  not confirmed; a run with `force_8bit = 0` would show it.
+  The rise grows as the IQ rate falls. The server rounds its integer
+  formats with first-order error feedback, which shapes the uint8
+  quantization noise toward the band edges (`doc/spyserver-protocol.md`,
+  "Gain values", 2026-12-11); at lower IQ rates the receiver noise in
+  the band is lower, so the shaped noise shows more. (The first version
+  of this section called the 8-bit requantization a guess, not
+  confirmed.) A run with `force_8bit = 0` would still show the floor
+  without it.
 - With the shift the channel sits where the floor is higher: +3.6 dB for
   FM at +192 kHz, about +9 dB for AM at +24 kHz.
 - Lines: none near the center; one at -11004 Hz (-75 dBFS) at 300 MHz,
