@@ -17,7 +17,9 @@ and tested on 2026-12-10 (section 11.6). Section 7.2, item 5 (an Airspy R2
 server) was done on 2026-12-11: no spike at the IQ center (section 12).
 Section 7.2, item 4 (an RTL-SDR server) was done on 2026-12-11 as well:
 no DC spike either, as the server removes DC; the user kept the shift
-on by default for RTL-SDR servers (section 13).
+on by default for RTL-SDR servers (section 13). An Airspy Mini server
+was tested on 2026-12-11 as well: no spike at the IQ center, an 8 kHz
+comb at other offsets than on the R2 (section 14).
 
 ## 1. Purpose
 
@@ -268,7 +270,8 @@ bytes.
 
 With `ifshift=on`, the R2 at 10000000 Hz would use 1250000 Hz (40.0 Mb/s,
 Fs/4 312500 Hz) and the Mini at 6000000 Hz 1500000 Hz (48.0 Mb/s, Fs/4
-375000 Hz).
+375000 Hz). Both were confirmed on real servers on 2026-12-11
+(sections 12 and 14).
 
 For AM-type modes (target 48000 Hz) the minimum is 96000 Hz. For an
 HF+ server at 768000 Hz, that is 96000 Hz with a 24000 Hz shift.
@@ -377,7 +380,8 @@ Add cases to `streamtest.cpp` and `srctest.cpp`:
    libairspy's conversion. If a spike shows up, revisit rule 1.
    Done 2026-12-11 (server D as an Airspy R2 at 10000000 Hz): no spike;
    rule 1 stands. An 8 kHz comb around the IQ center was found instead;
-   see section 12.
+   see section 12. Done for an Airspy Mini the same day (server D at
+   6000000 Hz): no spike; a comb at other offsets; see section 14.
 6. **Item 11 (slow link):** repeat with the doubled rate.
    Partly done 2026-12-11: on the RTL-SDR server the doubled rate is
    12.3 Mb/s (uint8, 768000 Hz) with no loss (section 13.7); a real
@@ -1027,7 +1031,8 @@ instead of 20 Mb/s; the README already says that `on` forces the
 shift on any server. The README does not mention the comb; whether to
 add a note is the user's choice.
 Items 4 (RTL-SDR server) and 6 (slow link) of 7.2 remain open, as does
-an Airspy Mini server.
+an Airspy Mini server. (Later the same day: item 4 done in section 13,
+the Mini in section 14.)
 
 ## 13. RTL-SDR server results (2026-12-11)
 
@@ -1192,3 +1197,142 @@ this server, not a slow link.
   `streamtest` 69 checks pass under ASan/UBSan and TSan (their checks
   match "DC spike" and "the Fs/4 shift is off"). Not yet seen on a real
   server: server D was an HF+ again, which prints neither warning.
+
+## 14. Airspy Mini server results (2026-12-11)
+
+Server D was reconfigured as an Airspy Mini (device type "Airspy One",
+`MaximumSampleRate` 6000000 Hz, int16, gain index 7 set by the server,
+control allowed, protocol 2.0.1922). This is the remaining-test item
+"Airspy Mini server". All runs used a scratch build of `427ec6e` with
+the warning text change that became `ef9f311` (the same code as
+`ef9f311`). The Mini code path is unchanged since `4182412`.
+
+### 14.1 Startup and rates
+
+`srate=list` gave 11 stages: 6000000 Hz (decimation 0), 3000000,
+1500000, 750000, 375000, 187500, 93750, 46875, 23437, 11718 and 5859 Hz
+(decimation 10). The rate table of
+`doc/spyserver-source-design.md`, section 5.6, assumed 6000000 Hz and
+stages 0 to 7; the server has three more.
+
+| Mode | `ifshift` | IQ rate | IQ center | Block | Startup line |
+|---|---|---|---|---|---|
+| FM | `auto` | 750000 Hz (6000000 / 2^3) | `freq` | 4096 | low-IF server (base rate 6000000 Hz); Fs/4 shift off |
+| FM | `on` | 1500000 Hz (6000000 / 2^2) | `freq` - 375000 | 8192 | Fs/4 shift on, IQ center 82125000 Hz |
+| FM | `auto`, `srate=1500000` | 1500000 Hz | `freq` | 8192 | low-IF server; Fs/4 shift off |
+
+These are the rates of the cost table in section 5. No run printed a
+warning, and no run dropped blocks or samples, including 1500000 Hz
+int16 (48 Mb/s). FM decode time was 0.7 ms per 5.5 ms block at 750000
+Hz and 0.8 ms at 1500000 Hz (mean).
+
+### 14.2 FM at 82.5 MHz (A/B)
+
+Nine runs of 30 s, in three rounds of `auto`, `on`, and 1500000 Hz
+without the shift (the control). Every run was stereo, with IF levels
+of -34.8 to -35.4 dB.
+
+The station carried a programme with little stereo content in the first
+two rounds (M-to-S transfer at 200-1000 Hz about -52 dB) and stereo
+content in the third round (S -45 to -33 dBFS), so only the first two
+rounds and the first control run are compared (S/M by band, dB):
+
+| Run | IQ rate | 50-200 Hz | 200-1000 Hz | 1-5 kHz |
+|---|---|---|---|---|
+| `auto` 1 | 750000 Hz | -40.6 | -39.9 | -28.5 |
+| `auto` 2 | 750000 Hz | -40.7 | -41.3 | -28.7 |
+| `on` 1 | 1500000 Hz | -43.1 | -42.0 | -29.3 |
+| `on` 2 | 1500000 Hz | -44.7 | -42.0 | -28.2 |
+| control 1 | 1500000 Hz, no shift | -41.7 | -40.9 | -30.2 |
+
+With the shift, S is 2.5 to 4 dB lower at 50-200 Hz and 1 to 2 dB lower
+at 200-1000 Hz, with no difference at 1-5 kHz; this is close to the R2
+(section 12.2). The control falls between the two, so part of the
+difference may come from the higher rate itself; one control run does
+not separate the two causes.
+
+### 14.3 IQ spectrum (empty channels)
+
+Captures with `iqcap` at 300 MHz (750000 Hz, twice, and 1500000 Hz) and
+600 MHz (750000 Hz):
+
+- **No spike at the IQ center.** The 0 Hz bin is 1.6 to 2.7 dB below the
+  floor; the floor is flat within about 1.3 dB out to +-350 kHz, at
+  about -128.5 dBFS/Hz.
+- **8 kHz comb, at other offsets than on the R2.** Lines spaced 8000 Hz
+  at -168 to -216 kHz (about 175 Hz above multiples of 8 kHz) and at
+  +224 to +280 kHz (about 153 Hz above), some with sidebands at
+  +-1465 Hz, and at 1500000 Hz another group at -624 to -648 kHz. They
+  are -103 to -109 dBFS, 6 to 11 dB over the floor. None of the R2's
+  lines at +-8 to +-40 kHz appear.
+- **A line at +36.8 kHz**, -102 to -108 dBFS.
+- The comb and the +36.8 kHz line have the same offsets at 300 and 600
+  MHz and at both rates, so the device or the server makes them; they
+  follow the IQ center.
+- **A carrier near 600 MHz** at -755 Hz (-83.5 dBFS). Retuning by +50
+  kHz moved it to -50743 Hz, so it is a signal at a fixed frequency,
+  not a device line.
+- 83.25 MHz is not empty: the weak FM station at 83.2 MHz (section
+  12.3) shows again.
+
+Without the shift, the +36.8 kHz line falls inside the FM station's
+channel. With the shift the station is at +375 kHz from the IQ center:
+the nearest comb line (+280 kHz) is 95 kHz below it and the +36.8 kHz
+line 338 kHz below it.
+
+### 14.4 Follow-up runs (2026-12-11)
+
+These were not part of the first Mini test and were run afterward at the
+user's request, with the same build.
+
+**DC spike warnings.** Neither warning can appear on a Mini: both apply
+only to servers that get the shift by default (RTL-SDR and zero-IF
+devices other than the HF+), and Airspy servers are low IF. Negative
+checks:
+
+- FM with `ifshift=off`: 750000 Hz, "low-IF server ... Fs/4 shift off",
+  no warning, no drops.
+- AM with `ifshift=off` at 300 MHz: 93750 Hz, no warning.
+- FM with `ifshift=on,srate=750000`: exit status 1 with "ERROR:
+  configuration: SpyServer: ifshift=on needs an IQ rate of at least
+  768000 Hz; the IQ rate is 750000 Hz; valid rates (Hz): ..." With `on`
+  a rate too low for the shift is an error, not the second warning.
+
+The new warning texts (section 13.8) still need an RTL-SDR server.
+
+**`format=float`.** FM at 82.5 MHz, four runs of 30 s:
+
+| Run | IQ rate | Network rate | Receive buffer | Dropped | Decode mean / max |
+|---|---|---|---|---|---|
+| `auto` 1 | 750000 Hz | 48 Mb/s | 1500000 bytes | 0 | 0.7 / 4.8 ms |
+| `auto` 2 | 750000 Hz | 48 Mb/s | 1500000 bytes | 0 | 0.8 / 17.1 ms |
+| `on` 1 | 1500000 Hz | 96 Mb/s | 3000000 bytes | 0 | 0.9 / 10.3 ms |
+| `on` 2 | 1500000 Hz | 96 Mb/s | 3000000 bytes | 0 | 0.8 / 13.6 ms |
+
+All runs were stereo with IF -35.2 to -35.5 dB and DataBuffer max 3.
+Up to 4 decode blocks per run took longer than the 5.5 ms period, with
+no dropped blocks.
+
+**AM at 300 MHz (empty channel).** 12 s each. `auto`: 93750 Hz (stage
+6), IQ center `freq`. `on`: 187500 Hz (stage 5), IQ center 299953125 Hz
+(Fs/4 46875 Hz). Both decode noise without errors or drops; the audio
+noise spectra agree within 0.6 dB in every band, and the IF median is
+-87.8 dB with `auto` and -88.9 dB with `on`. This matches the R2
+(section 12.4).
+
+**Device center from a second client.** With airspy-fmradion holding
+control at 82.5 MHz, `probe` connected as a second client (control 0,
+decimation 5) and received CLIENT_SYNC with device center = IQ center =
+82500000 Hz (`auto`, decimation 3) and 82125000 Hz (`on`, decimation 2).
+The server applies no offset of its own. The first client printed no
+warning. The frequency range offered to the second client was +-2400000
+Hz around the device center (80100000-84900000 Hz with `auto`; the R2
+gave +-4 MHz), then narrowed to 80175000-84825000 Hz.
+
+### 14.5 Conclusion
+
+No change to the code. Mini servers keep no shift by default, as R2
+servers do; the spike the shift avoids does not exist on them.
+`ifshift=on` moves the device lines away from an FM channel and lowers
+the S noise by a few dB, at 48 Mb/s instead of 24 Mb/s (int16), or 96
+Mb/s instead of 48 Mb/s (float).

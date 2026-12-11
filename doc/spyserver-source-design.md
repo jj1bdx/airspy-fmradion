@@ -62,7 +62,7 @@ All fields are little-endian `uint32`. Source of constants: the SDR++ header
 | Message: READ_SETTING | 3 | ignore |
 | Message: IQ uint8 / int16 / int24 / float | 100 / 101 / 102 / 103 | |
 | Message: AF (200-203), FFT (300, 301) | | not requested; skip the body if received |
-| Device type | invalid 0, Airspy One 1, Airspy HF+ 2, RTL-SDR 3 | Airspy R2 and Mini both report 1; distinguish them by `MaximumSampleRate` |
+| Device type | invalid 0, Airspy One 1, Airspy HF+ 2, RTL-SDR 3 | Airspy R2 and Mini both report 1; distinguish them by `MaximumSampleRate` (seen 2026-12-11: R2 10000000, Mini 6000000) |
 
 The `MessageType` field: mask with 0xFFFF before comparing (SDR++ treats the upper 16 bits as flags).
 
@@ -624,6 +624,8 @@ Rates below use **assumed** typical `MaximumSampleRate` values (to verify agains
 | --- | --- | --- | --- | --- | --- |
 | Airspy R2 (10 MHz) | 0: 10 000 000; 1: 5 000 000; 2: 2 500 000; 3: 1 250 000; 4: 625 000; 5: 312 500; 6: 156 250; 7: 78 125; 8: 39 062 | 0-4 | 4 (625 000) | 0-7 | 7 (78 125) |
 | Airspy Mini (6 MHz) | 0: 6 000 000; 1: 3 000 000; 2: 1 500 000; 3: 750 000; 4: 375 000; 5: 187 500; 6: 93 750; 7: 46 875 | 0-3 | 3 (750 000) | 0-6 | 6 (93 750) |
+
+Checked on 2026-12-11 for the Airspy Mini (server D): `MaximumSampleRate` 6000000 and 11 stages, 0 to 10 (8: 23437; 9: 11718; 10: 5859 Hz); FM chose stage 3 (750000 Hz) as shown.
 | Airspy HF+ (768 kHz) | 0: 768 000; 1: 384 000; 2: 192 000; 3: 96 000; 4: 48 000; 5: 24 000 | 0-1 | 1 (384 000, bypasses resampler) | 0-4 | 4 (48 000, bypasses resampler) |
 | RTL-SDR (2.56 MHz) | 0: 2 560 000; 1: 1 280 000; 2: 640 000; 3: 320 000; 4: 160 000; 5: 80 000; 6: 40 000 | 0-2 | 2 (640 000) | 0-5 | 5 (80 000) |
 | RTL-SDR (3.2 MHz) | 0: 3 200 000; 1: 1 600 000; 2: 800 000; 3: 400 000; 4: 200 000; 5: 100 000; 6: 50 000; 7: 25 000 | 0-3 | 3 (400 000) | 0-6 | 6 (50 000) |
@@ -1554,3 +1556,17 @@ From the user's log (the serial number left out):
   - "SpyServer producer threads: time-constraint policy on 1, held at last check=1, lost=0, not checked=0".
 
 So with the SpyServer source the time-constraint policy applies to its one receive thread and to the decode thread, which also joined its interval workgroup (`RealtimeThread`), and both kept their policy. The ring capacity at `-L 8` is 42.7 ms (2048 frames at 48 kHz), as predicted in section 3.2 of `doc/UNDERFLOW_RESEARCH_20261019.md`. The run was short; a longer run under load is still open.
+
+### 2026-12-11: server D as an Airspy Mini
+
+The user reconfigured server D as an Airspy Mini (device type "Airspy One", `MaximumSampleRate` 6000000 Hz, 11 decimation stages 0 to 10, int16, gain index 7 set by the server, control allowed) and asked for the Mini test (remaining-test item 2 of the latest list). Build: a scratch build of `427ec6e` with the warning text change of `ef9f311`. Details in `doc/spyserver-zeroif-design.md`, section 14.
+
+- FM at 82.5 MHz: the automatic rate is 750000 Hz (stage 3, block 4096), no shift; `ifshift=on` picks 1500000 Hz with the IQ center at 82125000 Hz. Nine runs of 30 s, all stereo, 0 dropped blocks and samples; decode mean 0.7 ms (750000 Hz) and 0.8 ms (1500000 Hz) per 5.5 ms block.
+- With the shift the S noise is 2.5 to 4 dB lower at 50-200 Hz and 1 to 2 dB lower at 200-1000 Hz; a control at 1500000 Hz without the shift falls between.
+- IQ spectrum at 300 and 600 MHz: no spike at the IQ center; an 8 kHz comb at -168 to -216 kHz and +224 to +280 kHz (and -624 to -648 kHz at 1500000 Hz), -103 to -109 dBFS, plus a line at +36.8 kHz, all at the same offsets at both frequencies. The R2's lines at +-8 to +-40 kHz do not appear.
+- No code change: Mini servers stay low IF with no shift by default.
+- Follow-up runs the same day (section 14.4 of the zero-IF plan):
+  - DC spike warnings: cannot appear on a Mini (low IF); `ifshift=off` in FM and AM printed none, and `ifshift=on,srate=750000` exited with the "ifshift=on needs an IQ rate of at least 768000 Hz" error. The new texts still need an RTL-SDR server.
+  - `format=float`: 750000 Hz (48 Mb/s, receive buffer 1500000 bytes) and 1500000 Hz with the shift (96 Mb/s, 3000000 bytes), two runs of 30 s each, all stereo, 0 dropped blocks and samples, DataBuffer max 3.
+  - AM at 300 MHz: 93750 Hz without and 187500 Hz with the shift (IQ center 299953125 Hz); audio noise spectra within 0.6 dB, IF median -87.8 and -88.9 dB.
+  - A second client saw device center = IQ center (82500000 Hz, and 82125000 Hz with the shift); its window was +-2400000 Hz around the device center.
