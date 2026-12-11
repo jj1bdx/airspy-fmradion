@@ -102,6 +102,16 @@ A session is a handshake, two server status messages, a series of settings, and 
    With control, the server tunes the device center to the requested IQ frequency exactly. On an Airspy HF+ server at 384000 Hz (decimation 0), the next `CLIENT_SYNC`, which came only when another client connected, reported device center = IQ center = the requested frequency. When the controlling client disconnected, the device center went back to the server's own center frequency (100 MHz on that server). On the same server at 768000 Hz, the device center also equaled the requested IQ frequency at decimations 1 and 2. Near the ends of the frequency range it does not; see "Multiple clients".
 5. Data messages arrive continuously. A new `CLIENT_SYNC` arrives when another client connects or disconnects, since control and the window change then (see "Multiple clients"), and when another client retunes the hardware.
 
+### TCP level (kernel capture, 2026-12-11)
+
+A `tcpdump` capture of one airspy-fmradion session with an Airspy HF+ server (protocol 2.0.1922, 384000 Hz, control allowed, wired LAN; AM at 300 MHz, int16, decimation 3) showed:
+
+- Handshake: both sides offered MSS 1460, SACK, timestamps and ECN; window scale 6 on the client (macOS) and 10 on the server. Round trip about 0.5 ms.
+- The server sent `DEVICE_INFO` and `CLIENT_SYNC` 21 ms after `HELLO`, each in its own segment. The two `CLIENT_SYNC` replies to the settings followed within 0.3 ms, and the first IQ message 75 ms after `STREAMING_ENABLED` (97 ms after the SYN).
+- Each 16-byte `SET_SETTING` went out in its own segment (airspy-fmradion sets `TCP_NODELAY`).
+- The server sent every IQ message as soon as it was ready: a 1940-byte message (480 samples, 10 ms) as two segments of 1448 and 492 bytes, every 10.00 ms on average (at most 10.74 ms). The server advertised a fixed 64 KiB window.
+- At the end the client sent `STREAMING_ENABLED = 0` and then FIN; the server acknowledged and sent its own FIN 1.5 ms later. No RST.
+
 ### Idle connection
 
 The server does not wait forever for `STREAMING_ENABLED`. An Airspy HF+ server (protocol 2.0.1922, 384000 Hz) kept a connection that had sent its settings but not `STREAMING_ENABLED` for at least 300 s, and had closed it by 600 s; the exact time was not measured. The close was silent: `STREAMING_ENABLED` sent after it did not fail, and the next read found the connection closed. A client should enable streaming soon after the settings.

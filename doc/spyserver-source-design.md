@@ -1570,3 +1570,18 @@ The user reconfigured server D as an Airspy Mini (device type "Airspy One", `Max
   - `format=float`: 750000 Hz (48 Mb/s, receive buffer 1500000 bytes) and 1500000 Hz with the shift (96 Mb/s, 3000000 bytes), two runs of 30 s each, all stereo, 0 dropped blocks and samples, DataBuffer max 3.
   - AM at 300 MHz: 93750 Hz without and 187500 Hz with the shift (IQ center 299953125 Hz); audio noise spectra within 0.6 dB, IF median -87.8 and -88.9 dB.
   - A second client saw device center = IQ center (82500000 Hz, and 82125000 Hz with the shift); its window was +-2400000 Hz around the device center.
+
+### 2026-12-11: kernel packet capture of a session (run by the user)
+
+Remaining-test item "a kernel packet capture of the first exchange" (protocol item 15 had been done on 2026-12-09 with a `socat` relay, which shows only the TCP payload). The user ran `sudo tcpdump -i en0 -s 0 -Z "${USER}" -w <file> 'host <server D> and tcp port 5555'` and, in another terminal, airspy-fmradion in AM at 300 MHz with `-F /dev/null` for about 6 s, stopped with Ctrl-C. Server D was an Airspy HF+ at the time (384000 Hz, 7 stages, gain index 10, control allowed, protocol 2.0.1922). The build was not noted. The capture file held the server address and the device serial and was kept out of the repository; the numbers below were read from it with `tcpdump -r`.
+
+- **TCP handshake:** round trip 0.46 ms. Client: MSS 1460, window scale 6, SACK, timestamps, ECN. Server: MSS 1460, window scale 10, ECN accepted.
+- **HELLO** (27 bytes: protocol 2.0.1700 and "airspy-fmradion") in its own segment. The server answered 20.6 ms later with DEVICE_INFO (68 bytes) and CLIENT_SYNC (60 bytes, the 40-byte body with the tenth field of 1) in separate segments. CLIENT_SYNC: control 1, gain 10, device center = IQ center = 100 MHz, window 165000-1699835000 Hz.
+- **Settings:** five 16-byte SET_SETTING commands, each in its own segment (`TCP_NODELAY`, `sfmbase/TcpClient.cpp`), within 0.27 ms: streaming mode IQ, IQ format int16, IQ decimation 3, IQ frequency 300000000, streaming enabled. The server answered with two CLIENT_SYNC messages within 0.3 ms; the second had the window of decimation 3 (20625 Hz from the band edges, 165000 / 8). Neither showed the new center, and no later CLIENT_SYNC came, as in the earlier relay capture.
+- **First IQ message** 75 ms after STREAMING_ENABLED, 97 ms after the SYN.
+- **Streaming (5.9 s):** 592 int16 messages (type 101, 1920-byte body, 480 samples = 10 ms at 48000 Hz), sequence 0 to 591 without a gap, every 10.00 ms on average and at most 10.74 ms. Each message went out as two segments (1448 + 492 bytes), not batched.
+- **Receive window:** the client advertised 2059 x 64 = 128 KiB at connect and 4096 x 64 = 256 KiB after the receive buffer was set (256 KiB is the client's minimum, `min_receive_buffer`, since this rate needs less). It stayed at 4036 to 4096 units throughout, so the client kept up. The server's window was a constant 64 KiB.
+- **Close:** at Ctrl-C the client sent STREAMING_ENABLED = 0 and FIN 0.13 ms later; the server acknowledged and sent its own FIN 1.5 ms later; the client acknowledged. No RST.
+- The "bad cksum" marks on the client's packets come from checksum offload on the capturing Mac.
+
+Result: no problem found. The item is done.
