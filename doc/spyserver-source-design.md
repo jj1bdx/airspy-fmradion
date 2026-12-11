@@ -1585,3 +1585,42 @@ Remaining-test item "a kernel packet capture of the first exchange" (protocol it
 - The "bad cksum" marks on the client's packets come from checksum offload on the capturing Mac.
 
 Result: no problem found. The item is done.
+
+### 2026-12-11: server D (HF+): CW, WSPR, NBFM and weak AM
+
+Remaining-test item "HF+ modes" (CW and WSPR; NBFM on a frequency with an active station; AM at a low level). Server D: Airspy HF+ at 384000 Hz, gain index 10, protocol 2.0.1922. Build: the scratch build of `427ec6e` with the change of `ef9f311`. Every run used int16 at 48000 Hz (decimation 3) unless noted, and no run dropped a block or sample. The frequencies with activity (147.88 MHz, 1242 and 1422 kHz, the 7.0386 MHz WSPR dial) were given by the user.
+
+**Pitch checks on a steady carrier** (the 954 kHz AM broadcast carrier, 15 s each; the audio peak measured with 0.73 Hz resolution):
+
+| Mode | `freq` | Expected tone | Measured |
+|---|---|---|---|
+| `cw` | 954000 | 500 Hz | 500 Hz |
+| `wspr` | 952500 | 1500 Hz | 1500 Hz |
+| `usb` | 953000 | 1000 Hz | 1000 Hz |
+
+**CW on the air.** No keyed CW signal was found:
+
+- 14.100 MHz (NCDXF beacons), 270 s from 00:35:19 UTC, covering the JA2IGY slot at 00:37:00: noise only (IF median -92.9 dB); the 500 Hz tone never rose over the wideband level.
+- 7.0118 MHz, the strongest narrow line in the 40 m CW segment (-73 dBFS in a 10 s capture), 40 s: the audio spread over 580-650 Hz and showed no keying, so it is not a CW signal.
+
+**WSPR on the air.** No WSPR decoder is installed, so each 2-minute slot was checked for narrow lines by averaging its audio spectrum (0.73 Hz bins) over 1400-1600 Hz:
+
+- 20 m, dial 14.0956 MHz, slots at 00:36 and 00:38 UTC: the passband was flat; IF median -93.1 dB.
+- 40 m, dial 7.0386 MHz, slots at 00:50 and 00:52 UTC: the strongest bin was 0.6 to 1 dB over the passband median, so no signal; IF median -76.1 dB.
+
+A WSPR decoder (for example `wsprd`) on a recorded slot, or a known CW transmission, would complete these two modes.
+
+**NBFM.** 144.66 MHz (APRS), 150 s: no burst, IF -96 to -102 dB; a scan of 144.0-145.8 MHz showed only lines spaced about 61 kHz, which look like spurs. 147.88 MHz (a railway station with FSK and voice, per the user), 150 s: a continuous signal at IF -59.6 dB (within 1 dB), ppm -0.26; the audio carried FSK tones at about 1500 and 1700 Hz, with groups of the upper tone repeating about once a second. No voice during the run.
+
+**AM at a low level.** Two clients at once, int16 (default, with control) and float (second client), 30 s:
+
+| Station | IF median | AF median int16 / float | Audio bands int16 against float |
+|---|---|---|---|
+| 1242 kHz | -61.9 dB | -14.1 / -14.1 dB | within 0.5 dB (average) and 0.5 dB (5th percentile) up to 15 kHz |
+| 1422 kHz | -66.3 dB | -10.1 / -10.3 dB | within 0.2 dB (average) and 0.2 dB (5th percentile) up to 16.5 kHz |
+
+At 1242 kHz the 15-16.5 kHz band (about -98 dBFS on average, above the AM audio band) differs by 1.9 dB in the average, but its median differs by 0.7 dB and its 5th percentile by 0 dB, so the difference comes from short events, not from a noise floor. These stations are 10 to 15 dB below 954 kHz (-52 dB). int16 loses nothing against float at these levels, as the digital gain tests predicted (receiver noise far above the int16 quantization noise).
+
+**Two clients.** In the CW and WSPR run on 20 m (CW first, WSPR as the second client), neither client had control while both were connected; the first printed "control not allowed" when the second connected and "control allowed" again when it left. The second client's window was 13955625 to 14244375 Hz around the device center 14100000 Hz. This matches `doc/spyserver-protocol.md` ("control is lost while another client is connected").
+
+Result: no problem found. CW and WSPR are checked only for tuning and pitch, not on real signals.
