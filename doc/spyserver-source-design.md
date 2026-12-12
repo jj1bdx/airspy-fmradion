@@ -1608,7 +1608,7 @@ Remaining-test item "HF+ modes" (CW and WSPR; NBFM on a frequency with an active
 - 20 m, dial 14.0956 MHz, slots at 00:36 and 00:38 UTC: the passband was flat; IF median -93.1 dB.
 - 40 m, dial 7.0386 MHz, slots at 00:50 and 00:52 UTC: the strongest bin was 0.6 to 1 dB over the passband median, so no signal; IF median -76.1 dB.
 
-A WSPR decoder (for example `wsprd`) on a recorded slot, or a known CW transmission, would complete these two modes.
+A WSPR decoder (for example `wsprd`) on a recorded slot, or a known CW transmission, would complete these two modes. (CW on the air was done on 2026-12-12; see the next entry.)
 
 **NBFM.** 144.66 MHz (APRS), 150 s: no burst, IF -96 to -102 dB; a scan of 144.0-145.8 MHz showed only lines spaced about 61 kHz, which look like spurs. 147.88 MHz (a railway station with FSK and voice, per the user), 150 s: a continuous signal at IF -59.6 dB (within 1 dB), ppm -0.26; the audio carried FSK tones at about 1500 and 1700 Hz, with groups of the upper tone repeating about once a second. No voice during the run.
 
@@ -1624,3 +1624,54 @@ At 1242 kHz the 15-16.5 kHz band (about -98 dBFS on average, above the AM audio 
 **Two clients.** In the CW and WSPR run on 20 m (CW first, WSPR as the second client), neither client had control while both were connected; the first printed "control not allowed" when the second connected and "control allowed" again when it left. The second client's window was 13955625 to 14244375 Hz around the device center 14100000 Hz. This matches `doc/spyserver-protocol.md` ("control is lost while another client is connected").
 
 Result: no problem found. CW and WSPR are checked only for tuning and pitch, not on real signals.
+
+### 2026-12-12: server D (HF+): CW on the air at 28.0135 MHz
+
+The rest of the HF+ modes item: CW on real signals. The frequency was given by the user. Server D: Airspy HF+ at 384000 Hz, gain index 10, protocol 2.0.1922; the same scratch build as the previous entry. Every run used int16 at 48000 Hz (decimation 3), and no run dropped a block or sample.
+
+The band was busy with a contest (the ARRL 10-Meter Contest weekend). A 60 s IQ capture centered on 28.0135 MHz held at least six keyed stations at about 28 wpm within the ±24 kHz window, sending contest exchanges ("TEST", "5NN", serial numbers, "TU"). The station at the dial frequency (about +6 Hz) was a running station calling "TEST", about 26 dB over the noise when keyed (mean -96.6 against -123.0 dBFS in a 47 Hz bin). The strongest station was 961 Hz below the dial, about 29 dB above it. Call signs are left out here.
+
+**Method.** The keying was decoded by machine, not by ear. For each 21.3 ms frame (1024-point FFT), the level of the bin at the station's tone was thresholded into key-down and key-up, and the run lengths were decoded as Morse (dit length taken from the 25th percentile of key-down runs). For IQ, the level at the station's offset was compared with a fixed threshold. For audio, the tone bin was compared with the median of the bins 120 to 240 Hz away, which are inside the CW passband.
+
+**Runs.**
+
+| Run | `freq` | Length | Content |
+|---|---|---|---|
+| CW audio | 28013500 | 125 s | the station at the dial, at a 506 Hz tone |
+| IQ capture | 28013500 | 60 s | the whole window |
+| CW audio | 28012540 | 65 s | the strongest station at 500 Hz; it did not transmit during this run |
+| CW audio and IQ at once | 28013500 | 75 s and 65 s | airspy-fmradion first (control), the IQ capture as the second client |
+
+**Audio against IQ.** In the simultaneous run (aligned at a 3.93 s offset), the decodes of the same transmissions agree: both read the station's call sign and "TEST" several times, and a reply with "5NN" and a serial number. The audio caught 83% of the IQ's key-down frames, and showed key-down in 5% of the IQ's key-up frames. The audio tone was at 506 to 510 Hz: the 500 Hz pitch plus the station's offset. The strongest station, 961 Hz below the dial, did not show in the audio: the CW filter rejects it.
+
+**The CW IF AGC raises the noise between elements.** `IfSimpleAgc` in CW mode (rate 0.0006 per sample at 48000 Hz) brings the gain back by about 20 dB in 80 ms. So in each key-up gap of a 28 wpm signal (43 ms and longer) the noise rises toward the reference level, and the audio level of the tone bin changes by only 6 to 10 dB between key-down and key-up, against about 26 dB in the IQ. Against the in-band noise, the tone stands 20 to 45 dB over it when keyed and 0 to 15 dB when not. A decision threshold inside the second range (12 dB) gave false key-down in 28% of the key-up frames and an unreadable decode; at 20 dB the decode matched the IQ. A listener hears this as noise rising in the gaps. This is the existing CW AGC (`sfmbase/AmDecode.cpp`), not a SpyServer matter; it was not changed.
+
+Result: no problem found in the SpyServer path. CW works on real signals. WSPR is still checked only for tuning and pitch.
+
+### 2026-12-12: server D (HF+): WSPR on 10, 15, 20 and 40 m, and an FT8 check
+
+The rest of the HF+ modes item: WSPR on real signals. Dials given by the user: 28.1246, 21.0946, 14.0956 and 7.0386 MHz. Server D: Airspy HF+ at 384000 Hz, gain index 10, protocol 2.0.1922; the same scratch build as the previous entries. Every run used int16 at 48000 Hz (decimation 3) with `-m wspr`, and no run dropped a block or sample.
+
+**Decoder.** `wsprd` from a WSJT-X derivative on the test machine, with `-d` (deeper search) and `-f` set to the dial. Each 2-minute slot was cut from the 48000 Hz WAV at its even UTC minute (the start time taken from the file's close time minus its length) and resampled to 12000 Hz with `sox`. The procedure was checked on a synthetic WSPR signal (a type 1 message, 1500 Hz, -20 dB SNR in 2500 Hz, made by a small test generator): `wsprd` decoded the message at SNR -20 dB, DT 0.1 s, on the right frequency. Each slot was also checked by averaging its spectrum over 1400-1600 Hz (0.73 Hz bins, 174 half-overlapped frames).
+
+| Band | Dial | Slots (UTC, 2026-12-12) | IF median | Decodes | Strongest bin over the passband median |
+|---|---|---|---|---|---|
+| 10 m | 28.1246 MHz | 02:36, 02:38, 02:44, 02:46 (106 s of the slot) | -113.2 / -115.8 dB | 0 | 0.9 to 1.3 dB |
+| 15 m | 21.0946 MHz | 02:48, 02:50 | -105.2 dB | 0 | 0.7 to 0.8 dB |
+| 20 m | 14.0956 MHz | 02:54, 02:56 | -93.1 dB | 0 | 0.8 to 1.0 dB |
+| 40 m | 7.0386 MHz | 03:00, 03:02 | -74.5 dB | 0 | 0.8 to 1.1 dB |
+
+The passband was flat in every slot: no WSPR signal reached the receiver, not even one too weak to decode. The 2026-12-11 slots (20 m at 00:36 and 00:38, 40 m at 00:50 and 00:52) also gave no decode with `wsprd`, as their spectra predicted.
+
+**FT8 check.** To tell the receiver path from the band conditions, FT8 was recorded with `-m usb` and decoded with `jt9 -8` from the same package, in two 15 s periods per band:
+
+| Band | Dial | IF median | Decodes | SNR |
+|---|---|---|---|---|
+| 40 m | 7.074 MHz | -63.5 dB | 0 | |
+| 10 m | 28.074 MHz | -105.2 dB | 0 | |
+| 20 m | 14.074 MHz | -82.1 dB | 4 (2 per period) | -7 to -20 dB, at 850 to 2328 Hz |
+
+The audio from airspy-fmradion decodes in a WSJT-X decoder on real signals. Four FT8 decodes on 20 m near local noon is far below the usual activity, so the station of server D hears little on HF at this time; the 10 m CW contest stations heard earlier the same day were probably nearby.
+
+Result: no problem found in the SpyServer path. WSPR is checked for tuning, pitch and the decoding procedure, but no WSPR signal was on the air at server D during the runs. A WSPR decode on real signals needs a better HF antenna at the server or many more slots (for example an hour on 20 or 40 m near sunrise or sunset).
+
