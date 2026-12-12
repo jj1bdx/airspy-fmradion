@@ -1820,3 +1820,16 @@ The 512 kHz cases of section 5.6, at the user's request; the user set server D (
 | AM, `ifshift=on` | 128000 Hz (stage 2), ratio 2.66666667, IQ center 922000 Hz (`freq` - 32000, Fs/4 exact) | IF -51.0 dB; decode mean 0.2 ms per 8.0 ms block; no drops; 4.1 Mb/s |
 
 Result: all four match section 5.6. With this entry every HF+ row of section 5.6 (1475000, 768000, 512000 and 384000 Hz) has been checked on a real server.
+
+### 2026-12-12: server D (HF+): WSPR on 20 and 30 m after dark
+
+A third WSPR attempt at the user's request, after dark, about three hours after the sunset entry above. Server D: Airspy HF+ at 384000 Hz, gain index 10, protocol 2.0.1922 (the user had set the base rate back from 512000 Hz). Build: the scratch build with the code of `6652afb` (the CW hang AGC; WSPR output is unchanged by it). Same procedure as the earlier WSPR entries, with three 2-minute slots per band instead of two (382 s per run). Both runs used int16 at 48000 Hz (decimation 3) with `-m wspr`; no block or sample was dropped (queue maximum 1), and decoding took 0.8 to 0.9 ms on average per 21.3 ms block.
+
+| Band | Dial | Slots (UTC, 2026-12-12) | IF median | Decodes | Strongest bin over the passband median |
+|---|---|---|---|---|---|
+| 30 m | 10.1387 MHz | 10:22, 10:24, 10:26 | -86.8 dB | 0 | 0.8 / 0.7 / 1.0 dB |
+| 20 m | 14.0956 MHz | 10:30, 10:32, 10:34 | -91.3 dB | 0 | 0.8 / 1.1 / 1.0 dB |
+
+The passband was flat in every slot: no WSPR signal reached the receiver.
+
+Result: no problem found in the SpyServer path. With the noon and sunset entries, 26 slots on five bands on 2026-12-12 (and four on 2026-12-11) have given no WSPR signal at server D's antenna, while FT8 decodes on 20, 30 and 40 m. A WSPR decode on real signals needs a better HF antenna at the server or a run of several hours (for example overnight on 30 or 40 m).
