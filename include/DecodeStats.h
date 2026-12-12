@@ -32,8 +32,9 @@ inline std::string format_ns(std::uint64_t ns) {
   return fmt::format("{:.1f}ms", static_cast<double>(ns) * 1.0e-6);
 }
 
-/// Decode time per block, written by the decode thread only and read by the
-/// printer thread. Relaxed atomics: no lock on the decode path, and the
+/// Decode time per block, and the duration of the audio output write that
+/// follows it, written by the decode thread only and read by the printer
+/// thread. Relaxed atomics: no lock on the decode path, and the
 /// fields are not mutually consistent at any instant.
 class DecodeStats {
 public:
@@ -47,6 +48,14 @@ public:
     std::uint64_t computation_ns = 0; // 0 without --realtime
     bool policy_lost = false;
     std::uint64_t policy_lost_block = 0;
+    // Audio output write (AudioOutput::write()), timed separately.
+    std::uint64_t writes = 0;
+    std::uint64_t write_total_ns = 0;
+    std::uint64_t write_max_ns = 0;
+    // Block of the longest write; consistent with write_max_ns only after
+    // the decode thread has stopped (print_summary()).
+    std::uint64_t write_max_block = 0;
+    std::uint64_t write_over_period = 0;
   };
 
   /// Set the block period and the kernel's computation value (0 if none).
@@ -77,6 +86,26 @@ public:
     }
   }
 
+  /// Record the duration of one audio output write and the block it
+  /// belongs to (decode thread only).
+  void record_write(std::uint64_t ns, std::uint64_t block) {
+    m_writes.store(m_writes.load(std::memory_order_relaxed) + 1,
+                   std::memory_order_relaxed);
+    m_write_total_ns.store(m_write_total_ns.load(std::memory_order_relaxed) +
+                               ns,
+                           std::memory_order_relaxed);
+    if (ns > m_write_max_ns.load(std::memory_order_relaxed)) {
+      m_write_max_ns.store(ns, std::memory_order_relaxed);
+      m_write_max_block.store(block, std::memory_order_relaxed);
+    }
+    const std::uint64_t period = m_period_ns.load(std::memory_order_relaxed);
+    if (period > 0 && ns > period) {
+      m_write_over_period.store(
+          m_write_over_period.load(std::memory_order_relaxed) + 1,
+          std::memory_order_relaxed);
+    }
+  }
+
   /// Note that the decode thread lost its real-time policy (decode thread).
   void mark_policy_lost(std::uint64_t block) {
     m_policy_lost_block.store(block, std::memory_order_relaxed);
@@ -94,6 +123,11 @@ public:
     s.over_period = m_over_period.load(std::memory_order_relaxed);
     s.period_ns = m_period_ns.load(std::memory_order_relaxed);
     s.computation_ns = m_computation_ns.load(std::memory_order_relaxed);
+    s.writes = m_writes.load(std::memory_order_relaxed);
+    s.write_total_ns = m_write_total_ns.load(std::memory_order_relaxed);
+    s.write_max_ns = m_write_max_ns.load(std::memory_order_relaxed);
+    s.write_max_block = m_write_max_block.load(std::memory_order_relaxed);
+    s.write_over_period = m_write_over_period.load(std::memory_order_relaxed);
     return s;
   }
 
@@ -107,6 +141,11 @@ private:
   std::atomic<std::uint64_t> m_computation_ns{0};
   std::atomic<std::uint64_t> m_policy_lost_block{0};
   std::atomic<bool> m_policy_lost{false};
+  std::atomic<std::uint64_t> m_writes{0};
+  std::atomic<std::uint64_t> m_write_total_ns{0};
+  std::atomic<std::uint64_t> m_write_max_ns{0};
+  std::atomic<std::uint64_t> m_write_max_block{0};
+  std::atomic<std::uint64_t> m_write_over_period{0};
 };
 
 #endif // INCLUDE_DECODESTATS_H

@@ -519,6 +519,39 @@ How to read it:
   observed. The status printer also prints one warning when it happens,
   and with `-q` the warning is printed at exit.
 
+#### `output write` (added 2026-12-12)
+
+Printed after the `decode` line when at least one block produced audio,
+for example:
+
+```
+Summary: output write n=3729 mean=71us max=2.2ms (block 265) >period=0
+```
+
+It times `AudioOutput::write()`, which follows the decode time of each
+block and is not part of it. It was added to explain a decoder pause of
+about 160 ms (a `DataBuffer` queue of 30 blocks) seen twice in SpyServer
+runs while the decode time stayed short (`doc/spyserver-source-design.md`,
+section 11).
+
+| Field | Meaning |
+| ----- | ------- |
+| `n` | Number of writes |
+| `mean`, `max` | Mean and longest write time |
+| `(block N)` | Block of the longest write; the same number as `blk=` in the status line |
+| `>period` | Number of writes longer than one block period |
+
+How to read it:
+
+- With file output (`-W`, `-F`, `-C`), the write is a file write in the
+  decode thread. A long `max` there means that the file write stalled
+  the decoder.
+- With PortAudio output, a write waits while the output ring is full.
+  That is the normal flow control, so a long write there is not by
+  itself a fault.
+- A pause that appears neither in `decode` nor in `output write` comes
+  from elsewhere in the loop, or from the thread not being scheduled.
+
 ### 8.4 `<source> producer threads`
 
 Printed only with `--realtime`, and only if at least one source thread
@@ -552,7 +585,9 @@ the number of new threads that was found. `held` should equal N and
 With `-v` the status line shows a subset: `Wake=max(n)` with the count
 above 1 ms, `Gap=max(n)` with the count above 1.5 periods,
 `Dec=mean/max(n)` with the count above one period, `DecC=n` (above the
-computation value, `--realtime` only), and `RT=LOST`. The histogram,
+computation value, `--realtime` only), `Wr=max(n)` (the longest output
+write, with the count above one period; added 2026-12-12), and
+`RT=LOST`. The histogram,
 the other threshold counts, the backlog fields, and the producer thread
 line appear only in the summary.
 

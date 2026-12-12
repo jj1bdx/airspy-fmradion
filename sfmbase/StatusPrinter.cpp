@@ -172,7 +172,8 @@ void StatusPrinter::print() {
     }
     // Wake: worst push-to-pull latency (blocks > 1 ms); Gap: worst push-to-push
     // gap (gaps > 1.5 blocks); Dec: mean/max decode time (blocks over the
-    // block period), DecC: blocks over the kernel computation (--realtime).
+    // block period), DecC: blocks over the kernel computation (--realtime);
+    // Wr: worst audio output write (writes over the block period).
     const DataBufferStats b = m_buffer->stats();
     fmt::print(stderr, ":Wake={}({}):Gap={}({})", format_ns(b.wake_max_ns),
                b.wake_over[0], format_ns(b.gap_max_ns), b.gap_over_1_5);
@@ -183,6 +184,10 @@ void StatusPrinter::print() {
       if (decode.computation_ns > 0) {
         fmt::print(stderr, ":DecC={}", decode.over_computation);
       }
+    }
+    if (decode.writes > 0) {
+      fmt::print(stderr, ":Wr={}({})", format_ns(decode.write_max_ns),
+                 decode.write_over_period);
     }
     if (decode.policy_lost) {
       fmt::print(stderr, ":RT=LOST");

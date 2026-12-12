@@ -473,6 +473,14 @@ static void print_summary(const AudioOutput &output,
     }
     fmt::println(stderr, "");
   }
+  if (d.writes > 0) {
+    fmt::println(stderr,
+                 "Summary: output write n={} mean={} max={} (block {}) "
+                 ">period={}",
+                 d.writes, format_ns(d.write_total_ns / d.writes),
+                 format_ns(d.write_max_ns), d.write_max_block,
+                 d.write_over_period);
+  }
 }
 
 // Main program.
@@ -1347,9 +1355,18 @@ int main(int argc, char **argv) {
       policy_lost = true;
       decode_stats.mark_policy_lost(block);
     }
-    // Write samples to output.
+    // Write samples to output, timed apart from the decode: a file write or
+    // a full PortAudio ring blocks here, outside the decode time.
     // Treat a write failure as fatal and exit the main loop cleanly.
-    if (!audio_output->write(audiosamples)) {
+    const auto write_start = std::chrono::steady_clock::now();
+    const bool written = audio_output->write(audiosamples);
+    decode_stats.record_write(
+        static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - write_start)
+                .count()),
+        block);
+    if (!written) {
       fmt::println(stderr, "\nERROR: AudioOutput: {}", audio_output->error());
       stop_flag.store(true);
       break;

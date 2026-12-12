@@ -467,8 +467,9 @@ bool SpyServerSource::handshake(std::chrono::milliseconds timeout) {
                   "ms){}",
                   missing, m_tcp.peer(), result_text(r, m_tcp), timeout.count(),
                   r == TcpClient::Result::Closed
-                      ? "; check host= and port=, or the server may "
-                        "refuse more clients"
+                      ? "; check host= and port=; the server may refuse "
+                        "more clients, or it may have failed to open its "
+                        "device (see the server's log)"
                       : "");
   return false;
 }

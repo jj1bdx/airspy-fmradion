@@ -920,7 +920,7 @@ Servers: SpyServer on the local network with an Airspy HF+ Discovery or HF+. Tes
 - Server side (reported by the user): `usb_claim_interface error -6`, which is `LIBUSB_ERROR_BUSY`; SpyServer could not claim the HF+ Discovery.
 - Raw probe with `nc`: a HELLO with protocol version 2.0.1700 and the client name `SDR++`, and one with `airspy-fmradion`, both got no reply bytes. The client name is not the cause; the server refuses every client.
 - Conclusion: a server-side device problem, not a client fault. The client's failure handling worked as designed (a clear error, exit status 1, no hang).
-- Possible client improvement: the error text could also say that the server may have failed to open its device.
+- Possible client improvement: the error text could also say that the server may have failed to open its device. Done on 2026-12-12: the error now ends with "check host= and port=; the server may refuse more clients, or it may have failed to open its device (see the server's log)".
 
 ### 2026-12-08: second server (server B): first successful decode
 
@@ -1043,7 +1043,7 @@ Repeats:
 - Earlier logs (18 runs on 2026-12-08 and 2026-12-09, every server and mode): only the one run showed it.
 - The planned comparison with `-F /dev/null` was skipped, since the file runs did not reproduce it.
 
-Conclusion: not reproduced in 35 further runs; not a SpyServerSource fault. A possible main.cpp change (not made): time `audio_output->write()` and report its maximum in the exit summary, so that a later occurrence can be explained. Logs: scratchpad `qtest/`.
+Conclusion: not reproduced in 35 further runs; not a SpyServerSource fault. A possible main.cpp change (not made): time `audio_output->write()` and report its maximum in the exit summary, so that a later occurrence can be explained. Logs: scratchpad `qtest/`. Done on 2026-12-12: the exit summary has an `output write` line (count, mean, longest write with its block number, writes over the block period) and the `-v` status line a `Wr=` field; see `doc/THREAD_OPTIMIZATION_20261114.md`, section 8.3.
 
 ### 2026-12-09: fourth server (server D): formats, rates, forced format, no control
 
@@ -1722,7 +1722,7 @@ Remaining-test item 13: a run of an hour or more, for stability and dropped-bloc
 - The largest push gap (39.7 ms) came about 2848 s in (15:32 JST); the largest wake latency (22.8 ms) and decode time (11.8 then 11.9 ms) about 2972 s in (15:34 JST), at the same status line, so probably one pause of the client machine. Neither caused a loss.
 - The program printed "Stopping by getting signal: Interrupt" twice at the end (once in earlier runs) and exited normally.
 
-Result: no problem found in the SpyServer path over an hour: no loss, no drift, stereo held. The one decoder pause of about 160 ms was absorbed by the queue. Timing `audio_output->write()` (an open item for the user to decide) would show whether the file write causes such pauses.
+Result: no problem found in the SpyServer path over an hour: no loss, no drift, stereo held. The one decoder pause of about 160 ms was absorbed by the queue. Timing `audio_output->write()` (an open item for the user to decide) would show whether the file write causes such pauses. Done on 2026-12-12: the exit summary has an `output write` line (count, mean, longest write with its block number, writes over the block period) and the `-v` status line a `Wr=` field; see `doc/THREAD_OPTIMIZATION_20261114.md`, section 8.3.
 
 ### 2026-12-12: server D (HF+): WSPR on 10, 15, 20, 30 and 40 m near sunset, and FT8 on 30 and 40 m
 
