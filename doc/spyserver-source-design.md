@@ -483,7 +483,7 @@ The Airspy R2 at 10 MHz and the RTL-SDR at 1.152 MHz already go through this pat
 - It reports `is_low_if() = true`, so no `FourthConverterIQ` runs. The IQ stream is already centered.
 - Every block goes through the same `IfResampler` and decoders. There is no resampler in the source and none is added to `main.cpp`.
 - A rate below the target is upsampled by the same `IfResampler` object (r8brain accepts any ratio); no other path exists for it.
-- `ifrate` equals the target exactly for the HF+ at decimation 1 (768000 >> 1 = 384000) and decimation 4 for 48 kHz; the resampler is bypassed there and the path costs nothing.
+- `ifrate` equals the target exactly for the HF+ at a base rate of 768000 Hz at decimation 1 (768000 >> 1 = 384000) and decimation 4 for 48 kHz, and at 384000 Hz at decimations 0 and 3; the resampler is bypassed there and the path costs nothing. Real HF+ servers also run at 1475000 Hz and 512000 Hz, where the resampler is always used (section 5.6).
 
 ### 5.3 Assumptions in main.cpp and IfResampler about the rate ratio
 
@@ -618,24 +618,37 @@ Rules, summarized:
 
 ### 5.6 Decimation stages per server device type
 
-Rates below use **assumed** typical `MaximumSampleRate` values (to verify against `DEVICE_INFO` from real servers): Airspy R2 10 000 000; Airspy Mini 6 000 000; Airspy HF+ 768 000; RTL-SDR depends on the server configuration (2 560 000 and 3 200 000 shown). Stage `n` gives `MaximumSampleRate >> n`. "FM" columns mean rate at or above 384 kHz; "48k" columns mean at or above 48 kHz. The default is the largest stage in the range. All stages are further limited by `MinimumIQDecimation` and `DecimationStageCount`.
+The first version of this table used **assumed** typical `MaximumSampleRate` values: Airspy R2 10 000 000; Airspy Mini 6 000 000; Airspy HF+ 768 000; RTL-SDR depends on the server configuration (2 560 000 and 3 200 000 shown). Real servers reported (section 11): R2 10 000 000 and Mini 6 000 000, as assumed; RTL-SDR 1 536 000 (the server's `device_sample_rate`); HF+ 1 475 000 (servers B, C and D), 768 000 and 384 000 (server D) and 512 000 (server C). The base rate of an HF+ server is the device rate set in the server's configuration, so the table has one row for each HF+ rate seen (revised 2026-12-12). Stage `n` gives `MaximumSampleRate >> n`. "FM" columns mean rate at or above 384 kHz; "48k" columns mean at or above 48 kHz. The default is the largest stage in the range. All stages are further limited by `MinimumIQDecimation` and `DecimationStageCount`. The defaults are for `ifshift=auto`, which leaves HF+ servers without the Fs/4 shift at every rate (`e9e2178`); with `ifshift=on` the targets double (see below the table).
 
 | Device (max rate) | Rates by stage n | FM stages (>= 384 kHz) | FM default | 48k stages (>= 48 kHz) | 48k default |
 | --- | --- | --- | --- | --- | --- |
 | Airspy R2 (10 MHz) | 0: 10 000 000; 1: 5 000 000; 2: 2 500 000; 3: 1 250 000; 4: 625 000; 5: 312 500; 6: 156 250; 7: 78 125; 8: 39 062 | 0-4 | 4 (625 000) | 0-7 | 7 (78 125) |
 | Airspy Mini (6 MHz) | 0: 6 000 000; 1: 3 000 000; 2: 1 500 000; 3: 750 000; 4: 375 000; 5: 187 500; 6: 93 750; 7: 46 875 | 0-3 | 3 (750 000) | 0-6 | 6 (93 750) |
-
-Checked on 2026-12-11 for the Airspy Mini (server D): `MaximumSampleRate` 6000000 and 11 stages, 0 to 10 (8: 23437; 9: 11718; 10: 5859 Hz); FM chose stage 3 (750000 Hz) as shown.
+| Airspy HF+ (1475 kHz) | 0: 1 475 000; 1: 737 500; 2: 368 750; 3: 184 375; 4: 92 187; 5: 46 093; 6: 23 046; 7: 11 523; 8: 5 761 | 0-1 | 1 (737 500) | 0-4 | 4 (92 187) |
 | Airspy HF+ (768 kHz) | 0: 768 000; 1: 384 000; 2: 192 000; 3: 96 000; 4: 48 000; 5: 24 000 | 0-1 | 1 (384 000, bypasses resampler) | 0-4 | 4 (48 000, bypasses resampler) |
+| Airspy HF+ (512 kHz) | 0: 512 000; 1: 256 000; 2: 128 000; 3: 64 000; 4: 32 000 | 0 | 0 (512 000) | 0-3 | 3 (64 000) |
+| Airspy HF+ (384 kHz) | 0: 384 000; 1: 192 000; 2: 96 000; 3: 48 000; 4: 24 000; 5: 12 000; 6: 6 000 | 0 | 0 (384 000, bypasses resampler) | 0-3 | 3 (48 000, bypasses resampler) |
 | RTL-SDR (2.56 MHz) | 0: 2 560 000; 1: 1 280 000; 2: 640 000; 3: 320 000; 4: 160 000; 5: 80 000; 6: 40 000 | 0-2 | 2 (640 000) | 0-5 | 5 (80 000) |
 | RTL-SDR (3.2 MHz) | 0: 3 200 000; 1: 1 600 000; 2: 800 000; 3: 400 000; 4: 200 000; 5: 100 000; 6: 50 000; 7: 25 000 | 0-3 | 3 (400 000) | 0-6 | 6 (50 000) |
+
+Checked on 2026-12-11 for the Airspy Mini (server D): `MaximumSampleRate` 6000000 and 11 stages, 0 to 10 (8: 23437; 9: 11718; 10: 5859 Hz); FM chose stage 3 (750000 Hz) as shown.
+
+Notes on the HF+ rows (2026-12-12):
+
+- 1475 kHz: seen on servers B, C and D (`DecimationStageCount` 9 on server D; the client accepts 0 to 8). FM chose 737 500 Hz on servers B, C and D, and AM, NBFM, USB and LSB chose 92 187 Hz on server C, both resampled (ratios 1.92057292 and 1.9205625). The server's rates from stage 4 on are not integers (92 187.5 Hz at stage 4); the client uses the truncated value, which is 5.4 ppm below the real rate at stage 4.
+- 768 kHz: seen on server D (2026-12-09 and 2026-12-10). The stage count was not recorded; the row stops at stage 5. Those runs predate `e9e2178`, so they used the shift (or `ifshift=off`, which gives the defaults in the table: FM 384 000 Hz, AM 48 000 Hz).
+- 512 kHz: seen on server C (2026-12-09, FM, int16: stage 0). The stage count was not recorded, and the 48k default is computed, not seen.
+- 384 kHz: seen on server D (`DecimationStageCount` 7; the client accepts 0 to 6). FM chose stage 0 and AM stage 3, both without the resampler.
+- With `ifshift=on` the automatic choice needs twice the target rate. FM: stage 0 at 1475 kHz (1 475 000 Hz) and at 768 kHz (768 000 Hz); at 512 kHz and 384 kHz no stage reaches 768 000 Hz, and `configure()` fails with "ifshift=on needs an IQ rate of at least 768000 Hz". 48k modes (96 000 Hz needed): stage 3 at 1475 kHz (184 375 Hz) and at 768 kHz (96 000 Hz), stage 2 at 512 kHz (128 000 Hz) and at 384 kHz (96 000 Hz). These follow from `choose_decimation()`. On server D (section 11, 2026-12-09 and 2026-12-10) the 768 kHz cases and the 384 kHz cases were run (FM error and AM at 96 000 Hz as stated); the 1475 kHz and 512 kHz cases were not.
 
 Fallback when the server's `MinimumIQDecimation` (m) leaves no stage at or above the target. The source uses stage `m`, prints the warning of section 5.5, and `IfResampler` upsamples. Examples in FM mode (target 384 kHz):
 
 | Device | m | IQ rate used | Upsampling ratio to 384 kHz | IQ passband |
 | --- | --- | --- | --- | --- |
-| Airspy HF+ | 2 | 192 000 | 2.0 | +-96 kHz |
-| Airspy HF+ | 3 | 96 000 | 4.0 | +-48 kHz |
+| Airspy HF+ (768 kHz) | 2 | 192 000 | 2.0 | +-96 kHz |
+| Airspy HF+ (768 kHz) | 3 | 96 000 | 4.0 | +-48 kHz |
+| Airspy HF+ (1475 kHz) | 2 | 368 750 | 1.041 | +-184 kHz |
+| Airspy HF+ (1475 kHz) | 3 | 184 375 | 2.083 | +-92 kHz |
 | Airspy Mini | 4 | 375 000 | 1.024 | +-187 kHz |
 | Airspy Mini | 5 | 187 500 | 2.048 | +-94 kHz |
 | Airspy R2 | 6 | 156 250 | 2.458 | +-78 kHz |
@@ -645,8 +658,8 @@ Observations:
 
 - Airspy Mini, FM, no server limit: the default is stage 3 (750 kHz), because stage 3 is at or above the target. An explicit `decimation=4` (375 kHz) is accepted with the warning; it halves the network rate for a ratio of only 1.024.
 - Airspy Mini with `MinimumIQDecimation >= 4`: 375 kHz (stage 4) is used with a warning; this is the case the user's answer 4 resolves.
-- HF+ with `MinimumIQDecimation = 2` in FM mode: 192 kHz is used with a warning; mono works, stereo and RDS are degraded (section 5.5).
-- For the 48 kHz modes, a server limit rarely matters, because rates at or above 48 kHz exist on every device in the table. A default at only slightly above 48 kHz (HF+ at 48 000 Hz) sits close to the server filter's Nyquist edge. AM and NBFM use a bandwidth of at most about +-20 kHz (README filter list), which is inside 24 kHz but close for NBFM `wide`. If this matters in testing, use `srate=96000` (HF+ stage 3); this is above the target and prints no warning.
+- HF+ with `MinimumIQDecimation = 2` in FM mode: at a base rate of 768 kHz, 192 kHz is used with a warning; mono works, stereo and RDS are degraded (section 5.5). At 1475 kHz the same limit gives 368 750 Hz, a ratio of only 1.041.
+- For the 48 kHz modes, a server limit rarely matters, because rates at or above 48 kHz exist on every device in the table. A default at 48 kHz exactly (HF+ at a base rate of 768 kHz or 384 kHz) sits close to the server filter's Nyquist edge; at 1475 kHz the default is 92 187 Hz and at 512 kHz 64 000 Hz, which leave more margin. AM and NBFM use a bandwidth of at most about +-20 kHz (README filter list), which is inside 24 kHz but close for NBFM `wide`. If this matters in testing, use `srate=96000` (HF+ stage 3 at 768 kHz, stage 2 at 384 kHz); this is above the target and prints no warning.
 
 ### 5.7 Frequency stability, block rate, and CPU
 
@@ -748,6 +761,17 @@ A single-file script, `fake_spyserver.py`, using only `socket`, `struct`, `threa
 | Oversize body, bad protocol version | Protocol error, clean exit |
 | `-d list` with `-t spyserver` | One entry |
 | `--realtime` on macOS | `wait_realtime_ready()` returns quickly, also when connect fails |
+
+The HF+ profile in the cases above has a base rate of 768000 Hz, the rate assumed in section 5.6 before real servers were seen. Real HF+ servers reported 1475000, 768000, 512000 and 384000 Hz (section 5.6). The HF+ cases give the following at each base rate (revised 2026-12-12; `ifshift=auto`, so no Fs/4 shift since `e9e2178`; ratios are IQ rate to demodulator rate):
+
+| Base rate | FM default | 48k default | `MinimumIQDecimation=3`, FM | `srate=96000`, FM | `srate=768000`, `-m am` | Seen on a real server |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1475000 | 737500 (stage 1), resampled, ratio 1.92057292 | 92187 (stage 4), resampled, ratio 1.9205625 | 184375 with the warning, upsampled | error (not a stage; 92187 or 184375 are) | error (not a stage; 737500 or 1475000 are) | FM on servers B, C and D; AM, NBFM, USB and LSB on server C |
+| 768000 | 384000 (stage 1), resampler bypassed | 48000 (stage 4), resampler bypassed | 96000 with the warning, upsampled | accepted (stage 3) with the warning | accepted (stage 0), no warning | server D, before `e9e2178` (`ifshift=off` gave these defaults) |
+| 512000 | 512000 (stage 0), resampled, ratio 1.33333333 | 64000 (stage 3), resampled, ratio 1.33333333 | 64000 with the warning, upsampled | error (not a stage) | error (above the base rate) | FM, int16, on server C |
+| 384000 | 384000 (stage 0), resampler bypassed | 48000 (stage 3), resampler bypassed | 48000 with the warning, upsampled | accepted (stage 2) with the warning | error (above the base rate) | FM and AM on server D |
+
+The `srate=500000` cases stay errors at every base rate. The fake-server runs were not repeated with the other base rates.
 
 Build with `-fsanitize=address,undefined` and `-fsanitize=thread` in a scratch build directory outside `build/` for the cases above.
 
@@ -909,7 +933,7 @@ Server: Airspy HF+ Discovery, SpyServer protocol 2.0.1922, maximum rate 1475000 
 
 Observations:
 
-- The HF+ servers (this one, and server C on 2026-12-09) report a maximum rate of 1475000 Hz, not the 768000 Hz assumed in section 8.2. With the automatic rule, FM uses 737500 Hz and AM uses 92187 Hz, both resampled. The section 8.2 tables should be revised for this case.
+- The HF+ servers (this one, and server C on 2026-12-09) report a maximum rate of 1475000 Hz, not the 768000 Hz assumed in section 8.2. With the automatic rule, FM uses 737500 Hz and AM uses 92187 Hz, both resampled. The section 8.2 tables should be revised for this case. (Revised 2026-12-12 in sections 5.2, 5.6 and 8.2.)
 - The IF level (-67 dB) is far below the -23 dB of the FileSource recordings. The FM demodulator does not depend on the level, but the AM AGC does; this may relate to `IQ_DIGITAL_GAIN`, which the source does not send (`dgain=` is not implemented).
 - With `timeout -s TERM`, main printed `Stopping by getting signal: Terminated` twice; a single `kill -TERM` printed it once. This is the signal thread receiving two signals, not a SpyServerSource issue.
 
