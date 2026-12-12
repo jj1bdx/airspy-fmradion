@@ -169,6 +169,12 @@ private:
   std::uint32_t stage_rate(std::uint32_t n) const {
     return m_info.maximum_sample_rate >> n;
   }
+  /// True if MaximumSampleRate / 2^n is an integer, so that stage_rate(n)
+  /// is exact (n is below 32, checked in validate_device_info()).
+  bool stage_rate_exact(std::uint32_t n) const {
+    return (static_cast<std::uint64_t>(m_info.maximum_sample_rate) &
+            ((std::uint64_t{1} << n) - 1)) == 0;
+  }
 
   static constexpr std::size_t min_block_length = 1024;
   static constexpr std::size_t max_block_length = 65536;

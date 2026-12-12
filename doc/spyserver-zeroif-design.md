@@ -157,6 +157,9 @@ base rate, and no DC spike warning (section 11.2).
 - Automatic choice on a zero-IF server: the largest stage whose rate is at
   or above `2 * target`. If no stage reaches it, use the highest allowed
   rate, turn the shift off, and print a warning (see 4.6).
+  Since 2026-12-12 the automatic choice prefers a stage whose rate is an
+  integer (`doc/spyserver-source-design.md`, section 5.5, rule 1); this
+  plan's cases are all exact.
 - Explicit `srate=` or `decimation=`: accepted as now. If the server is
   zero IF and the rate is below `2 * target`, turn the shift off and print
   a warning that the DC spike is at the station frequency (worded "may

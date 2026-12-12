@@ -593,11 +593,23 @@ bool SpyServerSource::choose_decimation(const Settings &s) {
   } else {
     // Automatic: the largest stage whose rate is at or above the target
     // (twice the target with the Fs/4 shift), or the highest allowed rate
-    // if no stage reaches it.
+    // if no stage reaches it. Among those stages, prefer one whose rate is
+    // an integer: stage_rate() truncates MaximumSampleRate / 2^n, so a
+    // stage with a fractional rate (92187.5 Hz from 1475000 Hz at stage
+    // 4) would be resampled with a rate a few ppm off.
+    bool found_exact = false;
+    std::uint32_t n_exact = m_min_stage;
     for (std::uint32_t k = m_min_stage; k <= m_max_stage; ++k) {
       if (stage_rate(k) >= auto_target) {
         n = k;
+        if (stage_rate_exact(k)) {
+          n_exact = k;
+          found_exact = true;
+        }
       }
+    }
+    if (found_exact) {
+      n = n_exact;
     }
   }
 
