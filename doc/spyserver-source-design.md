@@ -639,9 +639,9 @@ Notes on the HF+ rows (2026-12-12):
 
 - 1475 kHz: seen on servers B, C and D (`DecimationStageCount` 9 on server D; the client accepts 0 to 8). FM chose 737 500 Hz on servers B, C and D, and AM, NBFM, USB and LSB chose 92 187 Hz on server C, both resampled (ratios 1.92057292 and 1.9205625). The server's rates from stage 4 on are not integers: 92 187.5 Hz at stage 4, 46 093.75 at stage 5, 23 046.875 at stage 6, 11 523.4375 at stage 7 and 5 761.71875 at stage 8. The client uses the truncated value (`MaximumSampleRate >> n`, an integer through `Source::get_sample_rate()`), which is below the real rate by 5.4 ppm at stage 4, 16 ppm at stage 5, 38 ppm at stages 6 and 7, and 125 ppm at stage 8. The IfResampler then works with that value, so the IF and audio frequencies are scaled down by the same amount and the audio runs that much longer than real time (at stage 4: a 1000 Hz tone 0.0054 Hz low, 19 ms per hour). Since 2026-12-12 the automatic choice avoids these stages when an exact one reaches the target: AM-type modes get stage 3 (184 375 Hz, exact, ratio 3.84114583), at twice the network rate of stage 4 (5.9 instead of 2.95 Mb/s with int16). An explicit `decimation=4` or `srate=92187` still selects stage 4 with the truncated rate. Other base rates in the table are exact at their defaults; fractional stages appear only above stage 7 on the R2 (39 062.5 Hz at stage 8) and the Mini (23 437.5 Hz at stage 8), by explicit choice.
 - 768 kHz: seen on server D (2026-12-09 and 2026-12-10). The stage count was not recorded; the row stops at stage 5. Those runs predate `e9e2178`, so they used the shift (or `ifshift=off`, which gives the defaults in the table: FM 384 000 Hz, AM 48 000 Hz).
-- 512 kHz: seen on server C (2026-12-09, FM, int16: stage 0). The stage count was not recorded, and the 48k default is computed, not seen.
+- 512 kHz: seen on server C (2026-12-09, FM, int16: stage 0) and on server D (2026-12-12: `DecimationStageCount` 7, the client accepts 0 to 6, 512 000 down to 8 000 Hz; FM stage 0 and AM stage 3 as shown; section 11).
 - 384 kHz: seen on server D (`DecimationStageCount` 7; the client accepts 0 to 6). FM chose stage 0 and AM stage 3, both without the resampler.
-- With `ifshift=on` the automatic choice needs twice the target rate. FM: stage 0 at 1475 kHz (1 475 000 Hz) and at 768 kHz (768 000 Hz); at 512 kHz and 384 kHz no stage reaches 768 000 Hz, and `configure()` fails with "ifshift=on needs an IQ rate of at least 768000 Hz". 48k modes (96 000 Hz needed): stage 3 at 1475 kHz (184 375 Hz) and at 768 kHz (96 000 Hz), stage 2 at 512 kHz (128 000 Hz) and at 384 kHz (96 000 Hz). These follow from `choose_decimation()`. On server D (section 11, 2026-12-09 and 2026-12-10) the 768 kHz cases and the 384 kHz cases were run (FM error and AM at 96 000 Hz as stated); the 1475 kHz cases were run on server D on 2026-12-12 (section 11, last entries) and gave the stages stated; the 512 kHz cases were not run.
+- With `ifshift=on` the automatic choice needs twice the target rate. FM: stage 0 at 1475 kHz (1 475 000 Hz) and at 768 kHz (768 000 Hz); at 512 kHz and 384 kHz no stage reaches 768 000 Hz, and `configure()` fails with "ifshift=on needs an IQ rate of at least 768000 Hz". 48k modes (96 000 Hz needed): stage 3 at 1475 kHz (184 375 Hz) and at 768 kHz (96 000 Hz), stage 2 at 512 kHz (128 000 Hz) and at 384 kHz (96 000 Hz). These follow from `choose_decimation()`. On server D (section 11, 2026-12-09 and 2026-12-10) the 768 kHz cases and the 384 kHz cases were run (FM error and AM at 96 000 Hz as stated); the 1475 kHz and 512 kHz cases were run on server D on 2026-12-12 (section 11) and gave the stages and the error stated.
 
 Fallback when the server's `MinimumIQDecimation` (m) leaves no stage at or above the target. The source uses stage `m`, prints the warning of section 5.5, and `IfResampler` upsamples. Examples in FM mode (target 384 kHz):
 
@@ -770,7 +770,7 @@ The HF+ profile in the cases above has a base rate of 768000 Hz, the rate assume
 | --- | --- | --- | --- | --- | --- | --- |
 | 1475000 | 737500 (stage 1), resampled, ratio 1.92057292 | 184375 (stage 3, exact), resampled, ratio 3.84114583; before 2026-12-12 92187 (stage 4, truncated from 92187.5), ratio 1.9205625 | 184375 with the warning, upsampled | error (not a stage; 92187 or 184375 are) | error (not a stage; 737500 or 1475000 are) | FM on servers B, C and D; AM, NBFM, USB and LSB at 92187 on server C; AM at 184375 on server D (2026-12-12) |
 | 768000 | 384000 (stage 1), resampler bypassed | 48000 (stage 4), resampler bypassed | 96000 with the warning, upsampled | accepted (stage 3) with the warning | accepted (stage 0), no warning | server D, before `e9e2178` (`ifshift=off` gave these defaults) |
-| 512000 | 512000 (stage 0), resampled, ratio 1.33333333 | 64000 (stage 3), resampled, ratio 1.33333333 | 64000 with the warning, upsampled | error (not a stage) | error (above the base rate) | FM, int16, on server C |
+| 512000 | 512000 (stage 0), resampled, ratio 1.33333333 | 64000 (stage 3), resampled, ratio 1.33333333 | 64000 with the warning, upsampled | error (not a stage) | error (above the base rate) | FM, int16, on server C; FM, AM and both `ifshift=on` cases on server D (2026-12-12) |
 | 384000 | 384000 (stage 0), resampler bypassed | 48000 (stage 3), resampler bypassed | 48000 with the warning, upsampled | accepted (stage 2) with the warning | error (above the base rate) | FM and AM on server D |
 
 The `srate=500000` cases stay errors at every base rate. The fake-server runs were not repeated with the other base rates.
@@ -1807,3 +1807,16 @@ The 1475 kHz `ifshift=on` cases of section 5.6, at the user's request. Server D:
 - FM with the shift at 1475000 Hz is the most demanding setting tested: about 14 percent of real time for decoding (three blocks over the 5.6 ms period, absorbed by the queue) and 47.2 Mb/s on the network, against 23.6 Mb/s for the default of 737500 Hz without the shift.
 
 Result: `ifshift=on` works at 1475000 Hz as specified; no problem found.
+
+### 2026-12-12: server D (HF+ at 512000 Hz): defaults and `ifshift=on`
+
+The 512 kHz cases of section 5.6, at the user's request; the user set server D (Airspy HF+, gain index 10, int16) to 512000 Hz. `srate=list` offered 7 stages, 512000 Hz down to 8000 Hz (decimation 0 to 6); all are integers, so no skipped-stage notice can appear. Build: the scratch build with the code of `b4bda4b`. 20 s per run, `-v -W`.
+
+| Case | IQ rate | Result |
+| --- | --- | --- |
+| FM 82.5 MHz, default | 512000 Hz (stage 0), ratio 1.33333333, low IF, no shift | stereo, IF -17.0 dB, ppm median -0.61; decode mean 0.9 ms per 8.0 ms block, max 11.8 ms (1 over the period); no drops; 16.4 Mb/s |
+| AM 954 kHz, default | 64000 Hz (stage 3), ratio 1.33333333 | IF -51.4 dB; decode mean 0.3 ms per 16.0 ms block; no drops; 2.0 Mb/s |
+| FM, `ifshift=on` | - | exit status 1: "SpyServer: ifshift=on needs an IQ rate of at least 768000 Hz; the IQ rate is 512000 Hz; valid rates (Hz): ..." |
+| AM, `ifshift=on` | 128000 Hz (stage 2), ratio 2.66666667, IQ center 922000 Hz (`freq` - 32000, Fs/4 exact) | IF -51.0 dB; decode mean 0.2 ms per 8.0 ms block; no drops; 4.1 Mb/s |
+
+Result: all four match section 5.6. With this entry every HF+ row of section 5.6 (1475000, 768000, 512000 and 384000 Hz) has been checked on a real server.
