@@ -1699,3 +1699,76 @@ The audio from airspy-fmradion decodes in a WSJT-X decoder on real signals. Four
 
 Result: no problem found in the SpyServer path. WSPR is checked for tuning, pitch and the decoding procedure, but no WSPR signal was on the air at server D during the runs. A WSPR decode on real signals needs a better HF antenna at the server or many more slots (for example an hour on 20 or 40 m near sunrise or sunset).
 
+### 2026-12-12: server D (HF+): FM for an hour (item 13)
+
+Remaining-test item 13: a run of an hour or more, for stability and dropped-block counts. At the user's request: FM 82.5 MHz, automatic settings (`-c freq=82500000`), `-v -W` to a WAV file, 3720 s under `timeout -s INT`, from 14:44:20 to 15:46:20 JST, with `caffeinate -i` so that the client machine did not sleep. Server D: Airspy HF+ at 384000 Hz, gain index 10, protocol 2.0.1922. The client chose int16 at 384000 Hz (decimation 0), block 2048 samples (5.3 ms), low IF without the Fs/4 shift, socket receive buffer 384000 bytes. Build: the scratch build of `427ec6e` with the `ef9f311` change; the source code is the same at `d6ac581`.
+
+| Check | Result |
+| --- | --- |
+| Blocks decoded | 697462, which is 3719.8 s at 384000 Hz; the WAV is 3719.79 s long |
+| Dropped blocks, dropped samples, sequence gaps | 0, 0, none |
+| Warnings after startup | none (the 5 percent rate check stayed quiet) |
+| Stereo | locked from the start to the end; the pilot level was low only in the first 1.1 s, while it settled |
+| ppm | median -0.59 (min -0.88, max -0.18), no drift |
+| IF level | median -17.4 dB (-19.5 to -15.5 dB) |
+| Decode time | mean 0.4 ms per 5.3 ms block, max 11.9 ms; 20 blocks over the block period |
+| Queue (`DataBuffer`) | maximum 30 blocks, 0 at the end; backlog max age 159.8 ms |
+| Wake latency | max 22.8 ms; 48 over 1 ms, 6 over 10 ms, 1 over 20 ms (348683 pulls) |
+| Push gap | max 39.7 ms; 49 over 3 block periods |
+
+- The push-gap count over 1.5 block periods (348617, nearly every push) is normal for this server: it sends int16 messages of 3840 samples (10 ms), longer than a block.
+- The AF level fell below -45 dB in 273 of 29320 status lines while the pilot and IF levels stayed steady: quiet passages in the program, not reception faults.
+- The queue reached its maximum of 30 blocks once, about 708 s into the run (14:56 JST). The backlog age (159.8 ms, about 30 blocks) shows that the decoder pulled no block for about 160 ms. The push gap and wake maxima did not change at that time, so the input kept arriving, and the queue drained without loss. The decode time (measured before `audio_output->write()`) stayed below 9.5 ms then. This is the same 30-block build-up as the 2026-12-09 queue check (third server), seen there once in 36 runs; the pause is outside the measured decode, so a WAV write that blocked or the decode thread not being scheduled are the candidates, and the summary cannot tell which.
+- The largest push gap (39.7 ms) came about 2848 s in (15:32 JST); the largest wake latency (22.8 ms) and decode time (11.8 then 11.9 ms) about 2972 s in (15:34 JST), at the same status line, so probably one pause of the client machine. Neither caused a loss.
+- The program printed "Stopping by getting signal: Interrupt" twice at the end (once in earlier runs) and exited normally.
+
+Result: no problem found in the SpyServer path over an hour: no loss, no drift, stereo held. The one decoder pause of about 160 ms was absorbed by the queue. Timing `audio_output->write()` (an open item for the user to decide) would show whether the file write causes such pauses.
+
+### 2026-12-12: server D (HF+): WSPR on 10, 15, 20, 30 and 40 m near sunset, and FT8 on 30 and 40 m
+
+A second WSPR attempt at the user's request, near local sunset, with 30 m added. Dials: 28.1246, 21.0946, 14.0956, 10.1387 and 7.0386 MHz. Server D: Airspy HF+ at 384000 Hz, gain index 10; the same scratch build and the same procedure as the earlier WSPR entry (two 2-minute slots per band, `wsprd -d`, averaged spectrum over 1400-1600 Hz). Every run used int16 at 48000 Hz (decimation 3) with `-m wspr`; no run dropped a block or sample (queue maximum 1).
+
+| Band | Dial | Slots (UTC, 2026-12-12) | IF median | Decodes | Strongest bin over the passband median |
+|---|---|---|---|---|---|
+| 10 m | 28.1246 MHz | 07:06, 07:08 | -115.9 dB | 0 | 0.7 / 0.8 dB |
+| 15 m | 21.0946 MHz | 07:12, 07:14 | -108.6 dB | 0 | 1.5 / 0.9 dB |
+| 20 m | 14.0956 MHz | 07:18, 07:20 | -93.1 dB | 0 | 0.9 / 1.2 dB |
+| 30 m | 10.1387 MHz | 07:24, 07:26 | -86.5 dB | 0 | 0.8 / 0.7 dB |
+| 40 m | 7.0386 MHz | 07:30, 07:32 | -74.8 dB | 0 | 0.9 / 0.8 dB |
+
+The passband was flat in every slot again: no WSPR signal reached the receiver.
+
+**FT8 check on 30 and 40 m**, right after the WSPR slots, at the user's request: `-m usb`, about 125 s per band, cut into 15 s periods at the period boundaries (start time from the WAV close time minus its length), resampled to 12000 Hz, and decoded with `jt9 -8 -p 15 -d 3`.
+
+| Band | Dial | Periods (UTC) | IF median | Decodes | Signals (audio frequency) | SNR | DT |
+|---|---|---|---|---|---|---|---|
+| 30 m | 10.136 MHz | 07:36:00 to 07:37:30 (7) | -75.8 dB | 21, all in the :15 and :45 periods | about 11, 643 to 2702 Hz | +10 to -20 dB | -0.1 to 0.8 s |
+| 40 m | 7.074 MHz | 07:39:00 to 07:40:30 (7) | -63.6 dB | 6, in the :00 and :30 periods | 2 (1414 and 1745 Hz), 3 times each | -6 to -18 dB | 0.1 to 0.3 s |
+
+No block or sample was dropped. Decodes only in every other period is normal (the stations heard transmitted in one period parity). DT within 1 s confirms the period timing.
+
+Result: no problem found in the SpyServer path. The same receive path decodes FT8 well on 30 m about 12 minutes after the empty WSPR slots on that band, so the missing WSPR decodes come from the signals at the antenna, not from airspy-fmradion. WSPR transmitters usually run under 5 W, far below typical FT8 stations, and none was strong enough at server D. A WSPR decode on real signals still needs a better HF antenna at the server or a long run after dark.
+
+### 2026-12-12: Linux (Raspberry Pi 5): FM through server D (run by the user)
+
+Remaining-test item 19: a Linux build and run. The user built the code on a Raspberry Pi 5 with Debian 13 (Raspberry Pi OS; kernel 6.18.65+rpt-rpi-2712, aarch64; build `305bf91` with uncommitted changes, so the SpyServer source equals the current one) and ran `airspy-fmradion -m fm -E36 -t spyserver -c host=<server D>,port=5555,freq=89700k -P 0`, with PortAudio playing to the ALSA loopback device (`hw:0,0`). The numbers below are from the user's terminal log; the server address and the device serial in it were left out.
+
+- Startup: the same lines as on macOS: Airspy HF+, protocol 2.0.1922, IQ rate 384000 Hz (decimation 0), int16, block 2048 samples, gain index 10 set by the server, low-IF server without the Fs/4 shift, multipath filter with 36 stages.
+- Socket receive buffer: "768000 bytes". The client requests 384000 bytes (250 ms of int16 at 384000 Hz). Linux doubles the requested size for its bookkeeping and reports the doubled value, so the full request was granted (and `net.core.rmem_max` on the Pi is at least 384000). Linux caps a larger request at `rmem_max`; macOS refuses it instead (`TcpClient::set_receive_buffer()`).
+
+| | Run 1 | Run 2 |
+| --- | --- | --- |
+| Length | 41 blocks (0.2 s) | 15433 blocks (82.3 s) |
+| Stereo | locked just after the stop | locked |
+| Dropped blocks, dropped samples | 0, 0 | 0, 0 |
+| Queue maximum | 3 | 4 |
+| Decode time per 5.3 ms block | mean 0.6 ms, max 0.9 ms | mean 0.8 ms, max 0.9 ms, none over the period |
+| Wake latency max | 15 us | 2.3 ms (7 over 1 ms) |
+| Push gap max | 10.7 ms | 10.8 ms, none over 3 block periods |
+| PortAudio underflows | 2 | 2 (ring maximum 37.3 of 50.0 ms) |
+
+- Both runs had exactly 2 PortAudio underflows, also the 0.2 s run, so they happened at the start or the stop, not during playback; the log (without `-v`) does not show when.
+- Decoding takes about 15 percent of real time on the Pi 5, with the multipath filter.
+- An earlier run by mistake used `-t airspyhf` with the same `-c` string. It played a local HF+ on the Pi (13 s, stereo, 0 underflows, no drops); `AirspyHFSource` ignores the unknown keys `host=` and `port=` without a message. This is existing behavior of the local sources, not of `SpyServerSource`.
+
+Result: the SpyServer source works on Linux (aarch64): no loss, the requested socket buffer granted, decode well within real time.
