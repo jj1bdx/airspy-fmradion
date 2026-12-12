@@ -1771,7 +1771,7 @@ Remaining-test item 19: a Linux build and run. The user built the code on a Rasp
 
 - Both runs had exactly 2 PortAudio underflows, also the 0.2 s run, so they happened at the start or the stop, not during playback; the log (without `-v`) does not show when.
 - Decoding takes about 15 percent of real time on the Pi 5, with the multipath filter.
-- An earlier run by mistake used `-t airspyhf` with the same `-c` string. It played a local HF+ on the Pi (13 s, stereo, 0 underflows, no drops); `AirspyHFSource` ignores the unknown keys `host=` and `port=` without a message. This is existing behavior of the local sources, not of `SpyServerSource`.
+- An earlier run by mistake used `-t airspyhf` with the same `-c` string. It played a local HF+ on the Pi (13 s, stereo, 0 underflows, no drops); `AirspyHFSource` ignores the unknown keys `host=` and `port=` without a message. All sources, `SpyServerSource` included, ignored unknown keys this way (corrected on 2026-12-12; this sentence first said that only the local sources did). Since 2026-12-12 every source prints a warning that lists the unknown keys and the valid ones, for example `WARNING: AirspyHFSource: unknown configuration key(s) ignored: host, port (valid keys: srate, freq, hf_att)`.
 
 Result: the SpyServer source works on Linux (aarch64): no loss, the requested socket buffer granted, decode well within real time.
 

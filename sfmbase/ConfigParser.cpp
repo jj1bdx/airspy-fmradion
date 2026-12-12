@@ -20,6 +20,9 @@
 
 #include "ConfigParser.h"
 
+#include <algorithm>
+#include <fmt/format.h>
+
 // Split input string into a vector of multiple strings.
 
 std::vector<std::string>
@@ -87,4 +90,26 @@ void ConfigParser::parse_config_string(const std::string &text,
       output.insert(element);
     }
   }
+}
+
+void ConfigParser::warn_unknown_keys(
+    const ConfigParser::map_type &parsed, std::string_view source,
+    std::initializer_list<std::string_view> known) const {
+  std::string unknown;
+  for (const auto &[key, value] : parsed) {
+    if (std::find(known.begin(), known.end(), key) == known.end()) {
+      unknown += unknown.empty() ? key : ", " + key;
+    }
+  }
+  if (unknown.empty()) {
+    return;
+  }
+  std::string valid;
+  for (const std::string_view key : known) {
+    valid += valid.empty() ? std::string(key) : ", " + std::string(key);
+  }
+  fmt::println(stderr,
+               "WARNING: {}: unknown configuration key(s) ignored: {} "
+               "(valid keys: {})",
+               source, unknown, valid);
 }

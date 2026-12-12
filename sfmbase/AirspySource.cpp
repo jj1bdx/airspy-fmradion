@@ -296,6 +296,9 @@ bool AirspySource::configure(const std::string &configurationStr) {
   ConfigParser::map_type m;
 
   cp.parse_config_string(configurationStr, m);
+  cp.warn_unknown_keys(
+      m, "AirspySource",
+      {"srate", "freq", "lgain", "mgain", "vgain", "antbias", "lagc", "magc"});
   if (m.find("srate") != m.end()) {
 #ifdef DEBUG_AIRSPYSOURCE
     fmt::println(stderr, "AirspySource::configure: srate: {}", m["srate"]);

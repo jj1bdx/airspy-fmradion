@@ -91,6 +91,8 @@ bool RtlSdrSource::configure(const std::string &configurationStr) {
   ConfigParser::map_type m;
 
   cp.parse_config_string(configurationStr, m);
+  cp.warn_unknown_keys(m, "RtlSdrSource",
+                       {"srate", "freq", "gain", "blklen", "agc", "antbias"});
   if (m.find("srate") != m.end()) {
     int samplerate = 0;
     bool samplerate_ok =

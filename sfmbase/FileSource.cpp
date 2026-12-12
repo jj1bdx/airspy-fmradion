@@ -69,6 +69,9 @@ bool FileSource::configure(const std::string &configurationStr) {
 
   // filename
   cp.parse_config_string(configurationStr, m);
+  cp.warn_unknown_keys(
+      m, "FileSource",
+      {"filename", "srate", "freq", "blklen", "raw", "format", "zero_offset"});
   if (m.find("filename") != m.end()) {
     fmt::println(stderr, "FileSource::configure: filename: {}", m["filename"]);
     filename = m["filename"];

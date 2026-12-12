@@ -19,8 +19,10 @@
 #ifndef INCLUDE_CONFIGPARSER_H
 #define INCLUDE_CONFIGPARSER_H
 
+#include <initializer_list>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // Class ConfigParser
@@ -33,6 +35,12 @@ public:
   // Parse "foo=x,bar,baz=10" style configuration parameter
   // into a map (map_type).
   void parse_config_string(const std::string &text, map_type &output) const;
+  // Print one warning to stderr that lists the keys of a parsed map that
+  // are not in known, and the known keys; print nothing if there are none.
+  // The source ignores unknown keys, so a typo or a key meant for another
+  // source type would otherwise go unnoticed.
+  void warn_unknown_keys(const map_type &parsed, std::string_view source,
+                         std::initializer_list<std::string_view> known) const;
 
   // Default constructors
   ConfigParser() = default;

@@ -145,6 +145,9 @@ bool SpyServerSource::parse_configuration(const std::string &text,
   ConfigParser cp;
   ConfigParser::map_type m;
   cp.parse_config_string(text, m);
+  cp.warn_unknown_keys(m, "SpyServer",
+                       {"host", "port", "freq", "srate", "decimation", "format",
+                        "gain", "dgain", "ifshift", "blklen", "timeout"});
 
   if (auto it = m.find("host"); it != m.end()) {
     if (it->second.empty()) {
