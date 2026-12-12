@@ -79,7 +79,8 @@ private:
     Float = 6
   };
 
-  /// Configure IQ file streaming; returns true. format_type (S8_LE, S16_LE,
+  /// Configure IQ file streaming; return true on success, false on failure
+  /// (see error()). format_type (S8_LE, S16_LE,
   /// S24_LE, U8_LE, FLOAT) needs raw = true; sample_rate, frequency in Hz;
   /// zero_offset: samples contain zero offset; block_length: samples/block.
   bool configure(const std::string &fname, bool raw = false,

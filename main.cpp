@@ -68,6 +68,9 @@
 // in process_signals()
 static std::atomic_bool stop_flag(false);
 
+// Number of termination signals received; the second one forces an exit.
+static std::atomic<int> signal_count(0);
+
 static void usage() {
   std::string usage_string =
       "Usage: airspy-fmradion [options]\n"
@@ -214,7 +217,7 @@ static void usage() {
       "  freq=<int>        Frequency of radio station in Hz\n"
       "  srate=<int>       IF sample rate in Hz.\n"
       "  filename=<string> Source file name.\n"
-      "                    Supported encodings: FLOAT, S24_LE, S16_LE\n"
+      "                    WAV encodings: FLOAT, S24_LE, S16_LE, U8\n"
       "  zero_offset       Set if the source file is in zero offset,\n"
       "                    which requires Fs/4 IF shifting.\n"
       "  blklen=<int>      Set block length in samples.\n"
@@ -360,6 +363,7 @@ static sigset_t old_signalmask, signalmask;
 // Signal handling thread code, started from main().
 // See APUE 3rd Figure 12.16.
 static void *process_signals(void *arg) {
+  (void)arg;
   int err, signum;
 #ifdef __APPLE__
   // This thread only waits for signals; keep it off the high-QoS cores.
@@ -377,6 +381,15 @@ static void *process_signals(void *arg) {
     case SIGQUIT:
     case SIGTERM:
       stop_flag.store(true);
+      if (signal_count.fetch_add(1) >= 1) {
+        // The first signal did not end the program: something blocks that
+        // stop_flag cannot interrupt. Exit at once; destructors do not run,
+        // so an output file may lack its final header update or encoder tail.
+        static const char msg[] =
+            "\nSecond termination signal: exiting without cleanup\n";
+        (void)!write(STDERR_FILENO, msg, sizeof(msg) - 1);
+        _exit(128 + signum);
+      }
       psignal(signum, "\nStopping by getting signal");
       break;
     default:
@@ -529,6 +542,9 @@ int main(int argc, char **argv) {
   std::string filtertype_str("default");
   FilterType filtertype = FilterType::Default;
   std::vector<std::string> devnames;
+  // Declared before the source: the source thread pushes into it, so it must
+  // outlive the source (members are destroyed in reverse order).
+  DataBuffer<IQSample> source_buffer;
   // The source is moved into the thread (unique_ptr); to share it with the main
   // thread, use shared_ptr without move.
   std::unique_ptr<Source> up_srcsdr = nullptr;
@@ -778,7 +794,7 @@ int main(int argc, char **argv) {
     modtype = ModType::WSPR;
     stereo = false;
   } else {
-    fmt::println(stderr, "Modulation type string unsuppored");
+    fmt::println(stderr, "Modulation type string unsupported");
     exit(1);
   }
 
@@ -791,7 +807,7 @@ int main(int argc, char **argv) {
   } else if (strcasecmp(filtertype_str.c_str(), "wide") == 0) {
     filtertype = FilterType::Wide;
   } else {
-    fmt::println(stderr, "Filter type string unsuppored");
+    fmt::println(stderr, "Filter type string unsupported");
     exit(1);
   }
 
@@ -1043,9 +1059,6 @@ int main(int argc, char **argv) {
 
   up_srcsdr->print_specific_parms();
 
-  // Create source data queue.
-  DataBuffer<IQSample> source_buffer;
-
   // Start reading from device in separate thread.
   up_srcsdr->set_realtime(realtime, quietmode);
   up_srcsdr->set_status_line(!quietmode);
@@ -1207,7 +1220,9 @@ int main(int argc, char **argv) {
     }
 
     // Pull next block from source buffer.
-    IQSampleVector iqsamples = source_buffer.pull();
+    // It returns an empty vector also when stop_flag becomes set, so that a
+    // stalled source cannot block SIGINT/SIGTERM handling.
+    IQSampleVector iqsamples = source_buffer.pull(stop_flag);
 
     IQSampleVector if_downsampled_samples;
 
@@ -1496,8 +1511,15 @@ int main(int argc, char **argv) {
   }
   fmt::println(stderr, "");
 
-  // Close audio output.
+  // Close audio output. A failed close (for example, a full disk while the
+  // final header is written) is reported; an earlier write error has already
+  // been reported and cleared by error().
   audio_output->output_close();
+  const std::string close_error = audio_output->error();
+  const bool output_failed = !close_error.empty();
+  if (output_failed) {
+    fmt::println(stderr, "ERROR: AudioOutput: {}", close_error);
+  }
   // Close the PPS output file if opened (and not stdout).
   if ((ppsfile != nullptr) && (ppsfile != stdout)) {
     fclose(ppsfile);
@@ -1527,7 +1549,7 @@ int main(int argc, char **argv) {
 
   // Destructors of the source driver and other objects
   // will perform the proper cleanup.
-  return source_failed ? 1 : 0;
+  return (source_failed || output_failed) ? 1 : 0;
 }
 
 // end

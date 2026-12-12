@@ -19,11 +19,16 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include <cassert>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
 #include <fmt/format.h>
 #include <memory>
+#include <sys/stat.h>
 #include <thread>
+#include <unistd.h>
 
 #include "ConfigParser.h"
 #include "FileSource.h"
@@ -31,6 +36,33 @@
 #include "Utility.h"
 
 std::atomic<FileSource *> FileSource::m_this{nullptr};
+
+namespace {
+
+// Return true if the regular file open on fd begins with a signature of a
+// container that FileSource accepts: RIFF/RIFX "WAVE" (WAV, WAVEX) or Wave64.
+// Without this check, libsndfile runs the header parser of every format it
+// knows (IRCAM, AU, MAT4, Ogg, FLAC, ...) on the input. pread() does not move
+// the file offset.
+bool has_wav_signature(int fd) {
+  unsigned char head[16] = {};
+  const ssize_t n = ::pread(fd, head, sizeof(head), 0);
+  if (n < 12) {
+    return false;
+  }
+  if ((std::memcmp(head, "RIFF", 4) == 0) ||
+      (std::memcmp(head, "RIFX", 4) == 0)) {
+    return std::memcmp(head + 8, "WAVE", 4) == 0;
+  }
+  // Wave64: GUID 66666972-912E-11CF-A5D6-28DB04C10000 (little endian).
+  static const unsigned char w64_guid[16] = {0x72, 0x69, 0x66, 0x66, 0x2e, 0x91,
+                                             0xcf, 0x11, 0xa5, 0xd6, 0x28, 0xdb,
+                                             0x04, 0xc1, 0x00, 0x00};
+  return (n == static_cast<ssize_t>(sizeof(head))) &&
+         (std::memcmp(head, w64_guid, 16) == 0);
+}
+
+} // namespace
 
 // Constructor
 FileSource::FileSource(int dev_index)
@@ -80,34 +112,35 @@ bool FileSource::configure(const std::string &configurationStr) {
   // srate
   if (m.find("srate") != m.end()) {
     int samplerate = 0;
-    bool samplerate_ok =
-        Utility::parse_int(m["srate"].c_str(), samplerate, true);
-    sample_rate = static_cast<uint32_t>(samplerate);
-    srate_specified = true;
-    if (!samplerate_ok) {
-      fmt::println(stderr, "FileSource::configure: invalid samplerate");
+    if (!Utility::parse_int(m["srate"].c_str(), samplerate, true) ||
+        samplerate <= 0) {
+      m_error = fmt::format("invalid srate '{}': must be a positive integer",
+                            m["srate"]);
       return false;
     }
+    sample_rate = static_cast<uint32_t>(samplerate);
+    srate_specified = true;
     fmt::println(stderr, "FileSource::configure: srate: {}", sample_rate);
   }
 
   // freq
   if (m.find("freq") != m.end()) {
     int freq = 0;
-    bool freq_ok = Utility::parse_int(m["freq"].c_str(), freq, true);
-    frequency = static_cast<uint32_t>(freq);
-    if (!freq_ok) {
-      fmt::println(stderr, "FileSource::configure: invalid frequency");
+    if (!Utility::parse_int(m["freq"].c_str(), freq, true) || freq < 0) {
+      m_error = fmt::format("invalid freq '{}': must be a non-negative integer",
+                            m["freq"]);
       return false;
     }
+    frequency = static_cast<uint32_t>(freq);
     fmt::println(stderr, "FileSource::configure: freq: {}", frequency);
   }
 
   // blklen
   if (m.find("blklen") != m.end()) {
-    bool blklen_ok = Utility::parse_int(m["blklen"].c_str(), block_length);
-    if (!blklen_ok || block_length <= 0) {
-      fmt::println(stderr, "FileSource::configure: invalid blklen");
+    if (!Utility::parse_int(m["blklen"].c_str(), block_length) ||
+        block_length <= 0) {
+      m_error = fmt::format("invalid blklen '{}': must be a positive integer",
+                            m["blklen"]);
       return false;
     }
     fmt::println(stderr, "FileSource::configure: blklen: {}", block_length);
@@ -132,11 +165,9 @@ bool FileSource::configure(const std::string &configurationStr) {
     } else if (m["format"] == "FLOAT") {
       format_type = FormatType::Float;
     } else {
-      fmt::println(stderr,
-                   "FileSource::configure: format: {} is not supported.",
-                   m["format"]);
-      fmt::println(stderr, "FileSource::configure: supported format is S8_LE, "
-                           "S16_LE, S24_LE, U8_LE, FLOAT.");
+      m_error = fmt::format("format '{}' is not supported (supported: S8_LE, "
+                            "S16_LE, S24_LE, U8_LE, FLOAT)",
+                            m["format"]);
       return false;
     }
     fmt::println(stderr, "FileSource::configure: format: {}", m["format"]);
@@ -145,12 +176,6 @@ bool FileSource::configure(const std::string &configurationStr) {
   // raw
   if (m.find("raw") != m.end()) {
     fmt::println(stderr, "FileSource::configure: raw");
-    // Check format_type. Try to apply S16_LE when no format specified.
-    if (format_type == FormatType::Unknown) {
-      fmt::println(stderr, "FileSource::configure: raw warn: no format "
-                           "specified. Apply S16_LE.");
-      format_type = FormatType::S16_LE;
-    }
     // Check samplerate. Try to apply 384000Hz when no samplerate specified.
     if (!srate_specified) {
       fmt::println(stderr, "FileSource::configure: raw warn: no samplerate "
@@ -181,10 +206,44 @@ bool FileSource::configure(const std::string &fname, bool raw,
     m_sfinfo.format = SF_FORMAT_RAW | to_sf_format(format_type);
   }
 
-  // Open sndfile.
-  m_sfp = sf_open(m_devname.c_str(), SFM_READ, &m_sfinfo);
+  // Open the file without blocking: open(2) of a FIFO without a writer would
+  // block, and SIGINT cannot interrupt it. Accept regular files only, checked
+  // on the opened descriptor (no stat/open race). A pipe or a device could
+  // also stall a read and then hang stop() in join().
+  const int fd = ::open(m_devname.c_str(), O_RDONLY | O_NONBLOCK);
+  if (fd < 0) {
+    m_error = fmt::format("Failed to open {} : {}", m_devname, strerror(errno));
+    return false;
+  }
+  struct stat st;
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    ::close(fd);
+    m_error = fmt::format("{} is not a regular file (pipes and devices are "
+                          "not supported)",
+                          m_devname);
+    return false;
+  }
+
+  // Header-based input: allow only the WAV family before libsndfile parses it.
+  if (!raw && !has_wav_signature(fd)) {
+    char head[4] = {};
+    const bool rf64 = (::pread(fd, head, sizeof(head), 0) == 4) &&
+                      ((std::memcmp(head, "RF64", 4) == 0) ||
+                       (std::memcmp(head, "BW64", 4) == 0));
+    ::close(fd);
+    m_error =
+        rf64 ? fmt::format("'{}': RF64/BW64 input is not supported", m_devname)
+             : fmt::format("'{}' is not a RIFF/WAVE or Wave64 file (use "
+                           "raw for headerless data)",
+                           m_devname);
+    return false;
+  }
+
+  // Open sndfile; SF_TRUE hands the descriptor to libsndfile, which closes it
+  // also when sf_open_fd() fails.
+  m_sfp = sf_open_fd(fd, SFM_READ, &m_sfinfo, SF_TRUE);
   if (m_sfp == nullptr) {
-    // Set m_error and return false if sf_open is failed.
+    // Set m_error and return false if sf_open_fd is failed.
     m_error = "Failed to open ";
     m_error += m_devname + " : " + sf_strerror(m_sfp);
     return false;
@@ -228,8 +287,9 @@ bool FileSource::configure(const std::string &fname, bool raw,
     m_fmt_fn = &FileSource::get_sf_read_float;
     break;
   default:
+    m_error =
+        fmt::format("Unsupported sub type {} : {:#x}", m_devname, sub_type);
     return false;
-    break;
   }
 
   // Calculate samplerate per microsecond.

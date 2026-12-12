@@ -18,8 +18,10 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 #include <algorithm>
+#include <chrono>
 #include <climits>
 #include <cstring>
+#include <exception>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <memory>
@@ -151,9 +153,9 @@ bool RtlSdrSource::configure(const std::string &configurationStr) {
   } // gain
 
   if (m.find("blklen") != m.end()) {
-    bool blklen_ok = Utility::parse_int(m["blklen"].c_str(), block_length);
-    if (!blklen_ok) {
-      fmt::println(stderr, "RtlSdrSource::configure: invalid blklen");
+    if (!Utility::parse_int(m["blklen"].c_str(), block_length)) {
+      m_error =
+          fmt::format("invalid blklen '{}': must be an integer", m["blklen"]);
       return false;
     }
     fmt::println(stderr, "RtlSdrSource::configure: blklen: {}", block_length);
@@ -324,6 +326,7 @@ bool RtlSdrSource::start(DataBuffer<IQSample> *buf,
     // --realtime: policy for the source thread, which runs the libusb loop.
     const double rate = static_cast<double>(get_sample_rate());
     make_producer("RTL-SDR", rate > 0.0 ? m_block_length / rate : 0.0);
+    m_run_finished.store(false, std::memory_order_release);
     m_thread = std::make_unique<std::thread>(run, m_dev, stop_flag);
     return true;
   } else {
@@ -343,11 +346,18 @@ bool RtlSdrSource::stop() {
     // Force the blocked rtlsdr_read_async() in run() to return even if
     // *m_stop_flag was not set, so join() cannot deadlock; a negative return
     // only means the loop already ended. See doc/RTL_READ_ASYNC_20260713.md.
+    // librtlsdr ignores rtlsdr_cancel_async() (it returns -2) until
+    // rtlsdr_read_async() is streaming, so a stop() soon after start() could
+    // lose the cancel and hang in join(). Repeat it until run() has returned.
     if (m_dev) {
-      rtlsdr_cancel_async(m_dev);
+      while (!m_run_finished.load(std::memory_order_acquire)) {
+        rtlsdr_cancel_async(m_dev);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
     }
     m_thread->join();
     m_thread.reset();
+    collect_thread_error();
   }
 
   return true;
@@ -358,6 +368,9 @@ void RtlSdrSource::run(struct rtlsdr_dev *dev, std::atomic_bool *stop_flag) {
   if (!self || !dev) {
     if (self && self->m_producer) {
       self->m_producer->mark_ready(); // release main()
+    }
+    if (self) {
+      self->m_run_finished.store(true, std::memory_order_release);
     }
     return;
   }
@@ -377,7 +390,7 @@ void RtlSdrSource::run(struct rtlsdr_dev *dev, std::atomic_bool *stop_flag) {
                             static_cast<uint32_t>(2 * self->m_block_length));
   if (r < 0 && !stop_flag->load()) {
     fmt::println(stderr, "RtlSdrSource::run: rtlsdr_read_async failed: {}", r);
-    self->m_error = "rtlsdr_read_async failed";
+    self->fail_from_thread("rtlsdr_read_async failed");
   }
 
   // Streaming has ended: mark the end of the stream so a consumer blocked in
@@ -386,13 +399,26 @@ void RtlSdrSource::run(struct rtlsdr_dev *dev, std::atomic_bool *stop_flag) {
   if (self->m_buf) {
     self->m_buf->push_end();
   }
+  // Last action: stop() stops repeating the cancel.
+  self->m_run_finished.store(true, std::memory_order_release);
 }
 
 void RtlSdrSource::rx_callback(unsigned char *buf, uint32_t len, void *ctx) {
   (void)ctx;
   RtlSdrSource *self = m_this.load();
   if (self) {
-    self->callback(buf, len);
+    // No exception may cross the C library frames. Record the failure and end
+    // the async loop (allowed from the callback); run() then returns.
+    try {
+      self->callback(buf, len);
+    } catch (const std::exception &e) {
+      self->fail_from_thread(
+          fmt::format("exception in the rx callback: {}", e.what()));
+      rtlsdr_cancel_async(self->m_dev);
+    } catch (...) {
+      self->fail_from_thread("unknown exception in the rx callback");
+      rtlsdr_cancel_async(self->m_dev);
+    }
   }
 }
 

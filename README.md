@@ -137,7 +137,7 @@ CMake also prints a warning at configure time when a submodule is not at its pin
 
 ## Basic command options
 
-* `-m devtype` is modulation type, one of `fm`, `nbfm`, `am`, `dsb`, `usb`, `lsb`, `cw`, `wspr` (default fm)
+* `-m modtype` is modulation type, one of `fm`, `nbfm`, `am`, `dsb`, `usb`, `lsb`, `cw`, `wspr` (default fm)
   * In `cw` mode the IF AGC holds its gain for 500 ms after a key-down, then raises it slowly (20 dB in about 0.5 s), so the noise stays low in key-up gaps. After a strong in-band burst, reception returns in about 0.8 s. See doc/CW\_AGC\_RESULTS\_20261212.md
 * `-t devtype` is mandatory and must be `airspy` for Airspy R2 / Airspy Mini, `airspyhf` for Airspy HF+, `rtlsdr` for RTL-SDR, `filesource` for the File Source driver, and `spyserver` for an Airspy SpyServer.
 * `-q` Quiet mode.
@@ -164,7 +164,7 @@ CMake also prints a warning at configure time when a submodule is not at its pin
   * for NBFM: wide: +-20kHz, default: +-10kHz, medium: +-8kHz, narrow: +-6.25kHz
 * `-l dB` Enable IF squelch, set the level to minus given value of dB
 * `-E stages` Enable multipath filter for FM. Size this to the echo delay spread (For stable reception only: turn off if reception becomes unstable). The value is between 1 to 1024.
-* `-r ppm` Set IF offset in ppm (range: +-1000000ppm) (Note: this option affects output pitch and timing: *use for the output timing compensation only!*
+* `-r ppm` Set IF offset in ppm (range: greater than -1000000 and less than +1000000 ppm) (Note: this option affects output pitch and timing: *use for the output timing compensation only!*
 
 ## Timestamp file format
 
@@ -248,7 +248,7 @@ USB DAC, against an analog FM radio receiving the same broadcast (macOS
 
 * `freq=<int>` Frequency of radio station in Hz.
 * `srate=<int>` IF sample rate in Hz.
-* `filename=<string>` Source file name. Supported encodings: `FLOAT`, `S24_LE`, `S16_LE`
+* `filename=<string>` Source file name. The file must be a regular file (not a pipe or a device). Without `raw`, it must be a WAV (RIFF/RIFX `WAVE`, including WAVE_FORMAT_EXTENSIBLE) or Wave64 file; other containers are rejected before libsndfile parses them. Supported encodings: `FLOAT`, `S24_LE`, `S16_LE`, `U8`. Input files are parsed by libsndfile; use only files from trusted sources.
 * `zero_offset` Set if the source file is in zero offset, which requires Fs/4 IF shifting.
 * `blklen=<int>` Set block length in samples.
 * `raw` Set if the file is raw binary.
@@ -276,7 +276,7 @@ Notes:
 * **Control.** If the server does not allow control, airspy-fmradion cannot change the gain, and the frequency must be inside the range around the device center frequency set by the server or by another client. If the server allows control and another client moves the frequency during reception, airspy-fmradion requests its own frequency again, up to 3 times in a row, and then warns and continues.
 * **DC spike.** On a zero-IF server (see `ifshift`), a warning is printed when the device center frequency is within 5 kHz of the station frequency, because the device's DC spike, unless the server removes it, may then be inside the audio passband. If the server allows control, it tunes the device center to the requested I/Q center frequency; with the Fs/4 shift this is 1/4 of the I/Q rate away from the station, so no warning is printed. Without the shift the warning is printed at startup. Without control, the device center is set by the server or another client, and the warning depends on where it is. Low-IF servers (Airspy R2, Mini, and HF+ below 768 kHz) and Airspy HF+ servers at any rate get no warning.
 * **Startup tone (Airspy HF+).** On an Airspy HF+ server at 768 kHz or higher without the Fs/4 shift (the default), AM can start with a 5 kHz tone of 0.13 to 0.2 s, at startup and after the server retunes. It comes from the DC removal of libairspyhf, which needs that long to settle after a retune. FM is not affected. `ifshift=on` moves it out of the audio, at twice the network rate.
-* **Errors.** If the server closes the connection or sends no data for `timeout` milliseconds, airspy-fmradion prints the reason and exits with status 1. It does not reconnect.
+* **Errors.** If the server closes the connection, sends no data for `timeout` milliseconds, or sends no I/Q samples for `timeout` milliseconds (while it still sends other messages), airspy-fmradion prints the reason and exits with status 1. It does not reconnect.
 * **Security.** The SpyServer protocol has no authentication and no encryption. Use it only on a trusted network, or through a tunnel such as SSH.
 
 Bandwidth of the I/Q stream, without the message headers and the TCP/IP overhead (about 1 to 3 percent more):

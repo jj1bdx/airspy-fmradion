@@ -33,16 +33,16 @@ AmDecoder::AmDecoder(const IQSampleCoeff &amfilter_coeff, const ModType mode)
       ,
       m_amfilter(m_amfilter_coeff, 1)
 
-      // Construct CW narrow filter (in sample rate 12kHz)
+      // Construct CW narrow filter (sample rate 48 kHz)
       ,
       m_cwfilter(FilterParameters::jj1bdx_cw_48khz_500hz, 1)
 
-      // Construct SSB filter (in sample rate 12kHz)
+      // Construct SSB filter (sample rate 48 kHz)
       ,
       m_ssbfilter(FilterParameters::jj1bdx_ssb_48khz_1500hz, 1)
 
       // Construct HighPassFilterIir
-      // cutoff: 60Hz for 12kHz sampling rate
+      // cutoff: 60 Hz for 48 kHz sampling rate
       ,
       m_dcblock(60 / internal_rate_pcm)
 
@@ -222,7 +222,8 @@ void AmDecoder::process(const IQSampleVector &samples_in, SampleVector &audio) {
   // Audio AGC
   m_afagc.process(m_buf_baseband_demod, m_buf_baseband);
 
-  // Measure baseband level after DC blocking.
+  // Measure baseband level of the demodulator output (before DC blocking, so
+  // the mean is the DC offset).
   float baseband_mean, baseband_rms;
   Utility::samples_mean_rms(m_buf_decoded, baseband_mean, baseband_rms);
   m_baseband_mean = 0.95 * m_baseband_mean + 0.05 * baseband_mean;

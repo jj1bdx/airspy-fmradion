@@ -36,12 +36,12 @@ once `*m_stop_flag` was set. This deadlocked shutdown:
 1. The signal-handling thread in `main.cpp` (`process_signals()`)
    catches SIGINT/SIGQUIT/SIGTERM and only sets `stop_flag`.
 2. The main processing loop is normally blocked in
-   `DataBuffer::pull()` (`main.cpp:912`), which waits on a condition
+   `DataBuffer::pull()` (`main.cpp:1225`), which waits on a condition
    variable until either data is pushed or `push_end()` is called.
 3. With the callback discarding all data after `stop_flag` was set, no
    further `push()` occurred, so the main thread never woke up, never
    left the processing loop, and never reached
-   `up_srcsdr->stop()` (`main.cpp:1159`) — the only place
+   `up_srcsdr->stop()` (`main.cpp:1528`) — the only place
    `rtlsdr_cancel_async()` was called. The async loop therefore also
    never ended: a deterministic circular wait.
 
@@ -84,7 +84,7 @@ consumer so it can observe `stop_flag` and initiate `stop()`.
 SIGINT → process_signals() sets stop_flag
        → callback keeps pushing; main loop wakes from pull()
        → loop condition !stop_flag fails → loop exits
-       → main.cpp:1159 up_srcsdr->stop()
+       → main.cpp:1528 up_srcsdr->stop()
             → rtlsdr_cancel_async() → rtlsdr_read_async() returns in run()
             → run() calls push_end() (harmless now) and returns
             → join() completes
@@ -281,6 +281,24 @@ the async change closes the gap that existed *upstream* of it.
   times the transfers out. The Airspy sources share this corner (they
   never call `push_end()` at all); resolving it fully would require a
   watchdog or a timed `pull()`, out of scope here.
+
+## Update (2026-12-12)
+
+The line numbers above were updated to the 2026-12-12 tree. The code review
+of that date changed the following; see doc/FIXES_CODEREVIEW_20261212.md.
+
+- The main loop now calls `DataBuffer::pull(stop_flag)`, which looks at the
+  stop flag every 100 ms while the queue is empty. The residual corner above
+  is closed: a SIGINT ends the main loop even when no data arrives. The rule
+  "never gate the data path on `stop_flag`" still applies to the producer.
+- The Airspy and Airspy HF+ sources now call `push_end()` when their `run()`
+  ends.
+- `stop()` repeats `rtlsdr_cancel_async()` every 5 ms until `run()` has
+  returned (`m_run_finished`), because librtlsdr ignores a cancel that comes
+  before `rtlsdr_read_async()` is streaming.
+- A failure of `rtlsdr_read_async()` is recorded with `fail_from_thread()`
+  (an atomic flag plus a message moved into `m_error` after the join),
+  instead of writing `m_error` from the source thread.
 
 ## Files modified
 

@@ -6,6 +6,16 @@ project(airspy-fmradion)
 # Enable compile_commands.json as default
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Remove the source directory path from __FILE__ (fmt) and from debug
+# info, for binaries that are shared. Debuggers then need a source path
+# substitution. This must come before add_subdirectory(), which copies
+# the compile options.
+option(STRIP_BUILD_PATHS "Map the source directory to . in the binary"
+       OFF)
+if(STRIP_BUILD_PATHS)
+  add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+endif()
+
 # Git submodules: r8brain-free-src, fmt, cmake-git-version-tracking
 foreach(submodule_file
         r8brain-free-src/CDSPResampler.h fmt/CMakeLists.txt
@@ -33,8 +43,20 @@ if(GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
     VERBATIM)
 endif()
 
-# Use cmake-git-version-tracking (git submodule)
-add_subdirectory(cmake-git-version-tracking)
+# Use git_watcher.cmake of cmake-git-version-tracking (git submodule)
+# with our own template, cmake/git.c.in, which leaves out the author
+# name, the author e-mail address, and the commit message. The submodule
+# CMakeLists.txt, which fixes its own template, is not used. The library
+# is built from the same git.c, with the same name, so the link line is
+# unchanged.
+set(PRE_CONFIGURE_FILE "${CMAKE_SOURCE_DIR}/cmake/git.c.in")
+set(POST_CONFIGURE_FILE "${CMAKE_CURRENT_BINARY_DIR}/git.c")
+include(cmake-git-version-tracking/git_watcher.cmake)
+add_library(cmake_git_version_tracking STATIC ${POST_CONFIGURE_FILE})
+target_include_directories(cmake_git_version_tracking SYSTEM
+                           PUBLIC ${CMAKE_SOURCE_DIR}/include)
+add_dependencies(cmake_git_version_tracking check_git)
+set_property(TARGET cmake_git_version_tracking PROPERTY C_STANDARD 99)
 
 # cmake-format: off
 # Use {fmt} (git submodule)
@@ -226,10 +248,19 @@ set(OPTIMIZATION_FLAGS "-O3 -ftree-vectorize ")
 ##
 # cmake-format: on
 
+# Hardening: fortified libc calls need optimization (an unoptimized
+# build, such as the valgrind one above, would only warn). Remove any
+# default definition first (some distributions predefine it) to avoid a
+# redefinition warning.
+set(HARDENING_FLAGS "")
+if(OPTIMIZATION_FLAGS MATCHES "-O[123s]")
+  set(HARDENING_FLAGS "-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
+endif()
+
 # Common compiler flags and options.
 #
 set(CMAKE_CXX_FLAGS
-    "-Wall -std=c++20 ${OPTIMIZATION_FLAGS} ${AIRSPY_INCLUDE_OPTION} ${AIRSPYHF_INCLUDE_OPTION} ${EXTRA_FLAGS}"
+    "-Wall -std=c++20 -Wextra ${OPTIMIZATION_FLAGS} ${HARDENING_FLAGS} ${AIRSPY_INCLUDE_OPTION} ${AIRSPYHF_INCLUDE_OPTION} ${EXTRA_FLAGS}"
 )
 
 # For building airspy-fmradion sources

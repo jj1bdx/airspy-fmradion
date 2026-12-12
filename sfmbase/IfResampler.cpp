@@ -52,7 +52,8 @@ void IfResampler::process(const IQSampleVector &samples_in,
   volk_32fc_deinterleave_64f_x2(m_samples_in_re.data(), m_samples_in_im.data(),
                                 samples_in.data(), input_size);
 
-  size_t output_length_re, output_length_im;
+  size_t output_length_re;
+  [[maybe_unused]] size_t output_length_im;
   double *output0_re, *output0_im;
 
   output_length_re =

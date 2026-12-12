@@ -157,7 +157,7 @@ inline double get_time() {
 inline void remove_nans(IQSampleDecodedVector &samples) {
   for (size_t i = 0; i < samples.size(); i++) {
     double v = samples[i];
-    if (std::isnan(v)) {
+    if (!std::isfinite(v)) {
       samples[i] = 0;
     }
   }

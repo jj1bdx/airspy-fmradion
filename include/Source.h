@@ -73,6 +73,7 @@ public:
   virtual bool stop() = 0;
 
   /// Return true if the device is OK, return false if there is an error.
+  /// A source whose thread can fail must also check thread_failed().
   virtual operator bool() const = 0;
 
   /// Return name of the opened device.
@@ -117,6 +118,31 @@ public:
   }
 
 protected:
+  /// Record a failure from a source or library thread (not from main). The
+  /// first message wins: the claim is atomic, because the library callback
+  /// thread and run() can fail at the same time. m_thread_error is written
+  /// before the flag is published and is read only after thread_failed()
+  /// returned true.
+  void fail_from_thread(const std::string &message) {
+    if (!m_thread_error_claimed.test_and_set(std::memory_order_acq_rel)) {
+      m_thread_error = message;
+      m_thread_failed.store(true, std::memory_order_release);
+    }
+  }
+
+  /// True after the source thread called fail_from_thread(). Thread-safe.
+  bool thread_failed() const {
+    return m_thread_failed.load(std::memory_order_acquire);
+  }
+
+  /// Move the thread's failure message into m_error. Call it from stop()
+  /// after the thread has been joined.
+  void collect_thread_error() {
+    if (m_thread_failed.load(std::memory_order_acquire) && m_error.empty()) {
+      m_error = m_thread_error;
+    }
+  }
+
   /// Replace m_producer with a policy for a given block period, if requested.
   void make_producer(const char *name, double period_sec) {
     m_producer.reset();
@@ -127,12 +153,15 @@ protected:
   }
 
   std::string m_devname;
-  std::string m_error;
+  std::string m_error; // written by the main thread only
   uint32_t m_confFreq;
   double m_target_rate = 0.0;
   DataBuffer<IQSample> *m_buf;
   std::atomic_bool *m_stop_flag;
   std::atomic<std::uint64_t> m_dropped_samples{0};
+  std::string m_thread_error;
+  std::atomic_flag m_thread_error_claimed; // clear at construction (C++20)
+  std::atomic_bool m_thread_failed{false};
   bool m_realtime = false;
   bool m_realtime_quiet = false;
   bool m_status_line = false;

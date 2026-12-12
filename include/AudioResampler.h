@@ -36,7 +36,7 @@ public:
   static constexpr double req_atten = 120.0;
   // Construct audio resampler.
   // input_rate : input sampling rate.
-  // output_rate: input sampling rate.
+  // output_rate: output sampling rate.
   AudioResampler(const double input_rate, const double output_rate);
   // Process monaural audio samples,
   // converting input_rate to output_rate.

@@ -58,7 +58,9 @@ public:
   virtual bool stop() override;
 
   /// Return true if the device is OK, return false if there is an error.
-  virtual operator bool() const override { return m_dev && m_error.empty(); }
+  virtual operator bool() const override {
+    return m_dev && m_error.empty() && !thread_failed();
+  }
 
   /// Return a list of supported devices.
   static void get_device_names(std::vector<std::string> &devices);
@@ -88,6 +90,9 @@ private:
   std::vector<uint64_t> m_serials;
 
   std::unique_ptr<std::thread> m_thread;
+  // Set by stop(); run() then stops streaming and ends. Per instance, so a
+  // stop request does not depend on the caller's stop flag.
+  std::atomic_bool m_stop_request{false};
 };
 
 #endif // INCLUDE_AIRSPYSOURCE_H_

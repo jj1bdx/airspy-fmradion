@@ -1,0 +1,36 @@
+// Template of the git version information (see CMakeLists.txt). Unlike the
+// template of cmake-git-version-tracking, it does not embed the author name,
+// the author e-mail address, or the commit message: the binary can be shared
+// without them. The accessors remain, so that git.h is unchanged.
+#include "git.h"
+
+bool git_IsPopulated() {
+    return @GIT_RETRIEVED_STATE@;
+}
+bool git_AnyUncommittedChanges() {
+    return @GIT_IS_DIRTY@;
+}
+const char* git_AuthorName() {
+    return "";
+}
+const char* git_AuthorEmail() {
+    return "";
+}
+const char* git_CommitSHA1() {
+    return "@GIT_HEAD_SHA1@";
+}
+const char* git_CommitDate() {
+    return "@GIT_COMMIT_DATE_ISO8601@";
+}
+const char* git_CommitSubject() {
+    return "";
+}
+const char* git_CommitBody() {
+    return "";
+}
+const char* git_Describe() {
+    return "@GIT_DESCRIBE@";
+}
+const char* git_Branch() {
+    return "@GIT_BRANCH@";
+}

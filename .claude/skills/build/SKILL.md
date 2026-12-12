@@ -56,10 +56,11 @@ older version. CMake 3.21 or later is required.
 
 All three are git submodules at the repository root.
 
-- `cmake-git-version-tracking` (jj1bdx fork) — builds the static library
-  that implements the functions declared in `include/git.h`
-  (`git::CommitSHA1()` etc.), from the git state of the airspy-fmradion
-  checkout; added with `add_subdirectory`
+- `cmake-git-version-tracking` (jj1bdx fork) — only its `git_watcher.cmake`
+  is used. The top-level `CMakeLists.txt` builds the static library that
+  implements the functions declared in `include/git.h` (`git::CommitSHA1()`
+  etc.) from the project template `cmake/git.c.in`, which leaves out the
+  author name, the author e-mail address and the commit message
 - `fmt` (`{fmt}`) — used throughout for all formatted output (`fmt::print`,
   `fmt::println`); added with `add_subdirectory`, static library only
 - `r8brain-free-src` — used header-only through the include path, with no

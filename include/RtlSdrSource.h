@@ -57,7 +57,9 @@ public:
   virtual bool stop() override;
 
   /// Return true if the device is OK, return false if there is an error.
-  virtual operator bool() const override { return m_dev && m_error.empty(); }
+  virtual operator bool() const override {
+    return m_dev && m_error.empty() && !thread_failed();
+  }
 
   /// Return a list of supported devices.
   static void get_device_names(std::vector<std::string> &devices);
@@ -93,6 +95,8 @@ private:
   static std::atomic<RtlSdrSource *> m_this;
 
   std::unique_ptr<std::thread> m_thread;
+  // Set by run() as its last action; stop() repeats the cancel until then.
+  std::atomic_bool m_run_finished{false};
 };
 
 #endif

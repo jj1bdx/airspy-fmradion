@@ -60,10 +60,14 @@ struct DataBufferStats {
 
 template <class Element> class DataBuffer {
 public:
-  // Queue bound: beyond this many blocks the oldest is dropped. Reached only
-  // when the consumer cannot keep up; worst case 512 MiB (Airspy R2: 65536
-  // samples * 8 bytes * 1024 blocks). See doc/FIXES_CLAUDE_20260610.md (X7).
+  // Queue bounds: beyond either one the oldest blocks are dropped (the newest
+  // block is always kept). Reached only when the consumer cannot keep up.
+  // Small blocks hit the block bound first. Large blocks hit the byte bound
+  // first: 128 MiB is 256 blocks, or 1.7 s, of Airspy R2 data at 10 MS/s
+  // (65536 samples * 8 bytes = 512 KiB per block). See
+  // doc/FIXES_CLAUDE_20260610.md (X7).
   static constexpr std::size_t max_queue_blocks = 1024;
+  static constexpr std::size_t max_queue_bytes = 128UL * 1024 * 1024;
 
   // Constructor.
   DataBuffer() : m_end_marked(false) {}
@@ -85,12 +89,17 @@ public:
       {
         std::scoped_lock<std::mutex> lock(m_mutex);
         record_push_gap(now_ns);
+        const std::size_t bytes = samples.size() * sizeof(Element);
         // The consumer waits only on an empty queue, so it waits for this one.
         const bool consumer_waiting = m_waiting && m_queue.empty();
-        m_queue.push(Entry{std::move(samples), now_ns, consumer_waiting});
+        m_queue.push(
+            Entry{std::move(samples), now_ns, consumer_waiting, bytes});
+        m_queue_bytes += bytes;
         const bool episode_continues = m_overflowing;
         m_overflowing = false;
-        while (m_queue.size() > max_queue_blocks) {
+        while ((m_queue.size() > max_queue_blocks) ||
+               ((m_queue_bytes > max_queue_bytes) && (m_queue.size() > 1))) {
+          m_queue_bytes -= m_queue.front().bytes;
           m_queue.pop();
           m_dropped_blocks++;
           m_overflowing = true;
@@ -163,12 +172,40 @@ public:
       }
       if (!m_queue.empty()) {
         record_pull(m_queue.front(), clock_ns());
+        m_queue_bytes -= m_queue.front().bytes;
         std::swap(ret, m_queue.front().samples);
         m_queue.pop();
       }
       return (ret);
       // unlock m_mutex here by getting out of scope
     }
+  }
+
+  // Like pull(), but also return an empty vector once stop becomes true while
+  // the queue is empty, so a consumer is not stuck when the producer is
+  // stalled. The wait wakes every stop_poll (100 ms) to look at stop; a timeout
+  // alone returns nothing, so an empty result means the end or the stop
+  // request. A block that is already queued is returned even if stop is set.
+  inline std::vector<Element> pull(const std::atomic_bool &stop) {
+    constexpr std::chrono::milliseconds stop_poll{100};
+    std::vector<Element> ret;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (m_queue.empty() && !m_end_marked) {
+      m_waiting = true;
+      while (!m_cond.wait_for(lock, stop_poll, [&] {
+        return !m_queue.empty() || m_end_marked ||
+               stop.load(std::memory_order_acquire);
+      })) {
+      }
+      m_waiting = false;
+    }
+    if (!m_queue.empty()) {
+      record_pull(m_queue.front(), clock_ns());
+      m_queue_bytes -= m_queue.front().bytes;
+      std::swap(ret, m_queue.front().samples);
+      m_queue.pop();
+    }
+    return ret;
   }
 
   // Return true if the end has been reached at the Pull side.
@@ -185,6 +222,7 @@ private:
     std::vector<Element> samples;
     std::int64_t push_ns;
     bool consumer_waiting; // the consumer was blocked waiting for this block
+    std::size_t bytes;     // size of samples, kept after they are moved out
   };
 
   static std::int64_t clock_ns() {
@@ -234,6 +272,7 @@ private:
   std::uint64_t m_dropped_blocks = 0;
   std::size_t m_max_queue_size = 0;
   std::queue<Entry> m_queue;
+  std::size_t m_queue_bytes = 0; // sum of Entry::bytes in m_queue
   // Timing statistics, all under m_mutex except the atomic period.
   DataBufferStats m_stats;
   bool m_waiting = false; // the consumer is blocked in pull()

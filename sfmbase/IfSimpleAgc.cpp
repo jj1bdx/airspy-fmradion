@@ -18,6 +18,9 @@
 
 #include "IfSimpleAgc.h"
 
+#include <cmath>
+#include <limits>
+
 // class IfSimpleAgc
 
 IfSimpleAgc::IfSimpleAgc(const float initial_gain, const float max_gain,
@@ -33,7 +36,7 @@ IfSimpleAgc::IfSimpleAgc(const float initial_gain, const float max_gain,
       m_distortion_rate(rate), m_release_rate(release_rate),
       m_hang_samples(hang_samples), m_fast_floor(fast_floor) {
   // A positive gain stays positive only if the ratio floor is positive.
-  assert(m_initial_gain > 0.0f);
+  assert(m_initial_gain >= min_gain);
   reset_gain();
 }
 
@@ -52,10 +55,23 @@ void IfSimpleAgc::process(const IQSampleVector &samples_in,
   samples_out.resize(n);
 
   for (unsigned int i = 0; i < n; i++) {
-    IQSample x = samples_in[i];
+    const IQSample x = samples_in[i];
+    // A sample whose power is not finite (NaN, Inf, or |x| > 1.8e19) is
+    // replaced by zero and does not change the gain. Otherwise a single NaN
+    // reaches the DC-block IIR state of the AM-family decoders, and a burst
+    // of Inf collapses the gain.
+    if (!std::isfinite(std::norm(x))) {
+      samples_out[i] = IQSample(0.0f, 0.0f);
+      continue;
+    }
     IQSample x2 = x * m_current_gain;
+    float power = std::norm(x2);
+    if (!std::isfinite(power)) {
+      // The gain overflowed a finite input: output zero and attack.
+      x2 = IQSample(0.0f, 0.0f);
+      power = std::numeric_limits<float>::max();
+    }
     samples_out[i] = x2;
-    const float power = std::norm(x2);
     // Attack (gain falls) at m_distortion_rate. Release (gain rises) at
     // m_release_rate, or at m_distortion_rate far below the target.
     const float rate = ((power > 1.0f) || (power < m_fast_floor))
@@ -88,6 +104,8 @@ void IfSimpleAgc::process(const IQSampleVector &samples_in,
     } else {
       if (m_current_gain > m_max_gain) {
         m_current_gain = m_max_gain;
+      } else if (m_current_gain < min_gain) {
+        m_current_gain = min_gain;
       }
     }
   }

@@ -153,6 +153,9 @@ private:
   /// it without a CLIENT_SYNC. Then check the DC spike. Returns false after
   /// a failure (passed to fail()).
   bool settle(spyserver::ClientSync &prev);
+
+  /// Text appended to a "no data" error; see receive_loop().
+  std::string no_data_hint(bool got_samples) const;
   /// Print a warning when the DC spike of the device (at the device
   /// center) falls near the station frequency, that is, inside the audio
   /// passband. Low-IF servers (see zero_if_server()) and Airspy HF+

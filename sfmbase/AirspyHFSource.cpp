@@ -19,6 +19,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <memory>
@@ -119,6 +120,8 @@ AirspyHFSource::~AirspyHFSource() {
 #ifdef DEBUG_AIRSPYHFSOURCE
   fmt::println(stderr, "AirspyHFSource::~AirspyHFSource()");
 #endif
+  // Join the source thread before the device is closed; idempotent.
+  stop();
   if (m_dev) {
     airspyhf_close(m_dev);
   }
@@ -399,19 +402,46 @@ void AirspyHFSource::run(airspyhf_device *dev, std::atomic_bool *stop_flag) {
     policy->mark_ready(); // also when the start call failed
   }
 
+  // A stop request comes from the caller's stop flag or from stop().
+  auto stop_requested = [&] {
+    return stop_flag->load() ||
+           (self && (self->m_stop_request.load() || self->thread_failed()));
+  };
+
   if (rc == AIRSPYHF_SUCCESS) {
-    while (!stop_flag->load() && (airspyhf_is_streaming(dev) == true)) {
+    while (!stop_requested() && (airspyhf_is_streaming(dev) == true)) {
       Utility::millisleep(100);
       if (policy) {
         policy->tick();
       }
     }
+    // Streaming ended without a request: the device was lost or stalled.
+    const bool lost = !stop_requested();
     if (policy) {
       policy->check(); // the library threads are still running
+    }
+
+    // Only this thread stops streaming; stop() requests it and joins.
+    const airspyhf_error stop_rc = (airspyhf_error)airspyhf_stop(dev);
+    if (stop_rc != AIRSPYHF_SUCCESS) {
+      fmt::println(stderr, "AirspyHFSource::run: Cannot stop Airspy HF Rx: {}",
+                   fmt::underlying(stop_rc));
+    }
+    if (lost && self) {
+      self->fail_from_thread("Airspy HF: the device stopped streaming");
     }
   } else {
     fmt::println(stderr, "AirspyHFSource::run: Cannot start Airspy HF Rx: {}",
                  fmt::underlying(rc));
+    if (self) {
+      self->fail_from_thread(
+          fmt::format("Airspy HF: cannot start Rx: {}", fmt::underlying(rc)));
+    }
+  }
+
+  // Wake a consumer blocked in DataBuffer::pull(), so that the main loop ends.
+  if (self && self->m_buf) {
+    self->m_buf->push_end();
   }
 }
 
@@ -419,19 +449,19 @@ bool AirspyHFSource::stop() {
 #ifdef DEBUG_AIRSPYHFSOURCE
   fmt::println(stderr, "AirspyHFSource::stop");
 #endif
-  if (m_producer) {
-    m_producer->check(); // last check before the library threads end
-  }
-  if (m_dev) {
-    airspyhf_error rc = (airspyhf_error)airspyhf_stop(m_dev);
-    if (rc != AIRSPYHF_SUCCESS) {
-      fmt::println(stderr, "AirspyHFSource::stop: Cannot stop Airspy HF Rx: {}",
-                   fmt::underlying(rc));
-    }
-  }
+  // Idempotent: only act when the source thread has not been joined yet, so
+  // the destructor can call stop() unconditionally.
   if (m_thread) {
+    // Make the run() loop fall through even if the caller did not set
+    // *m_stop_flag, so join() cannot deadlock. run() alone calls
+    // airspyhf_stop().
+    m_stop_request.store(true);
+    if (m_producer) {
+      m_producer->check(); // last check; run() ends the library threads later
+    }
     m_thread->join();
     m_thread.reset();
+    collect_thread_error();
   }
   return true;
 }
@@ -448,7 +478,16 @@ int AirspyHFSource::rx_callback(airspyhf_transfer_t *transfer) {
     // Accumulate the device-reported dropped samples (never reported before).
     self->m_dropped_samples.fetch_add(transfer->dropped_samples,
                                       std::memory_order_relaxed);
-    self->callback((float *)transfer->samples, len);
+    // No exception may cross the C library frames. Record the failure; run()
+    // sees it and ends the stream.
+    try {
+      self->callback((float *)transfer->samples, len);
+    } catch (const std::exception &e) {
+      self->fail_from_thread(
+          fmt::format("exception in the rx callback: {}", e.what()));
+    } catch (...) {
+      self->fail_from_thread("unknown exception in the rx callback");
+    }
   }
 
   return 0;

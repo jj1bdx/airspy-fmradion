@@ -98,12 +98,17 @@ SndfileOutput::SndfileOutput(const std::string &filename,
     m_error =
         fmt::format("can not open '{}' ({})", filename, sf_strerror(nullptr));
     m_zombie = true;
-    if (m_fd != STDOUT_FILENO && m_fd >= 0) {
-      ::close(m_fd);
-    }
+    // sf_open_fd() with close_desc = SF_TRUE has already closed the descriptor
+    // on failure; closing it again could close an unrelated descriptor.
     m_fd = -1;
     return;
   }
+
+  // Saturate instead of wrapping when samples beyond [-1, 1] are written as
+  // integers (the libsndfile default is to wrap, which inverts the polarity of
+  // a peak). Float and MP3 output are not affected. The command returns the
+  // new setting, not an error code.
+  sf_command(m_sndfile, SFC_SET_CLIPPING, NULL, SF_TRUE);
 
   const int filetype = m_sndfile_sfinfo.format & SF_FORMAT_TYPEMASK;
 
@@ -165,7 +170,11 @@ void SndfileOutput::output_close() {
   // Nothing special to handle m_zombie..
   // Done writing the file
   if (m_sndfile) {
-    sf_close(m_sndfile);
+    const int err = sf_close(m_sndfile);
+    m_sndfile = nullptr;
+    if (err != 0) {
+      m_error = fmt::format("sf_close failed ({})", sf_error_number(err));
+    }
   }
   // Set closed flag to prevent multiple closing
   m_closed = true;
@@ -368,8 +377,12 @@ bool PortAudioOutput::write(const SampleVector &samples) {
 
   m_floatbuf.resize(sample_size);
 
-  // Copy float samples to the PortAudio buffer.
-  std::copy_n(samples.data(), sample_size, m_floatbuf.data());
+  // Copy float samples to the PortAudio buffer, limited to [-1, 1]. paClipOff
+  // disables the PortAudio clipper, and a device can wrap instead of saturate.
+  // A NaN passes through the comparisons unchanged.
+  std::transform(
+      samples.data(), samples.data() + sample_size, m_floatbuf.data(),
+      [](float v) { return (v > 1.0f) ? 1.0f : ((v < -1.0f) ? -1.0f : v); });
 
   // Free space just before a write is the ring's highest, i.e. its trough.
   if (!first_block) {

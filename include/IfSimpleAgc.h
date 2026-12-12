@@ -60,6 +60,11 @@ public:
   // impulses; see doc/AGC_STEP_TEST_RESULTS_20261121.md.
   static constexpr float min_ratio = 0.5f;
 
+  // Lower limit of the gain. Keeps the gain out of the denormal range after
+  // a long overload, so that the AGC recovers when the input returns to
+  // normal. initial_gain must not be below it.
+  static constexpr float min_gain = 1.0e-6f;
+
   // Reset AGC gain to the initial_gain.
   void reset_gain();
 

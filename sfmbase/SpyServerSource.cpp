@@ -857,8 +857,27 @@ void SpyServerSource::run() {
   }
 }
 
+// The hint for an explicit float or int24 format when no IQ samples have
+// arrived at all.
+std::string SpyServerSource::no_data_hint(bool got_samples) const {
+  if (!got_samples && m_format_given &&
+      (m_format == static_cast<std::uint32_t>(StreamFormat::Float) ||
+       m_format == static_cast<std::uint32_t>(StreamFormat::Int24))) {
+    return fmt::format("; if the server does not send {} IQ data, "
+                       "try format=int16 or format=uint8",
+                       spyserver::stream_format_name(m_format));
+  }
+  return std::string();
+}
+
 void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
   auto last_tick = Clock::now();
+  // Time of the last IQ message that carried samples (or of the start of the
+  // loop or of settle()). Other messages reset the read timeout in TcpClient
+  // but not this one, so a server that sends only PONG, CLIENT_SYNC or empty
+  // IQ messages still fails after m_timeout.
+  auto last_samples = Clock::now();
+  bool got_samples = false;
   std::uint8_t header[spyserver::message_header_size];
 
   for (;;) {
@@ -890,16 +909,8 @@ void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
       }
       switch (r) {
       case TcpClient::Result::Timeout: {
-        std::string hint;
-        if (m_iq_messages.load() == 0 && m_format_given &&
-            (m_format == static_cast<std::uint32_t>(StreamFormat::Float) ||
-             m_format == static_cast<std::uint32_t>(StreamFormat::Int24))) {
-          hint = fmt::format("; if the server does not send {} IQ data, "
-                             "try format=int16 or format=uint8",
-                             spyserver::stream_format_name(m_format));
-        }
         fail(fmt::format("SpyServer: no data from the server for {} ms{}",
-                         m_timeout.count(), hint));
+                         m_timeout.count(), no_data_hint(got_samples)));
         break;
       }
       case TcpClient::Result::Closed:
@@ -915,11 +926,18 @@ void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
     const std::uint32_t type = h.type();
     if (spyserver::iq_sample_size(type) != 0) {
       // The server has processed every setting before it sends IQ data.
-      if (!m_settled && !settle(prev)) {
-        break;
+      if (!m_settled) {
+        if (!settle(prev)) {
+          break;
+        }
+        last_samples = Clock::now(); // settle() may have sent settings
       }
       if (!handle_iq(h)) {
         break;
+      }
+      if (m_body.size() >= spyserver::iq_sample_size(type)) {
+        got_samples = true;
+        last_samples = Clock::now();
       }
     } else if (type == static_cast<std::uint32_t>(MessageType::ClientSync)) {
       spyserver::ClientSync sync;
@@ -935,6 +953,14 @@ void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
       }
     }
     // Other message types (PONG, READ_SETTING, FFT, AF) are ignored.
+
+    // Any message resets the read timeout above, so check separately that IQ
+    // samples keep arriving.
+    if (Clock::now() - last_samples > m_timeout) {
+      fail(fmt::format("SpyServer: no IQ samples from the server for {} ms{}",
+                       m_timeout.count(), no_data_hint(got_samples)));
+      break;
+    }
 
     if (m_producer) {
       const auto now = Clock::now();
