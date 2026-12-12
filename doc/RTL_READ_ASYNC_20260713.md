@@ -285,7 +285,7 @@ the async change closes the gap that existed *upstream* of it.
 ## Update (2026-12-12)
 
 The line numbers above were updated to the 2026-12-12 tree. The code review
-of that date changed the following; see doc/FIXES_CODEREVIEW_20261212.md.
+of that date (doc/CODEREVIEW_20261212.md) changed the following; see doc/FIXES_CODEREVIEW_20261212.md.
 
 - The main loop now calls `DataBuffer::pull(stop_flag)`, which looks at the
   stop flag every 100 ms while the queue is empty. The residual corner above

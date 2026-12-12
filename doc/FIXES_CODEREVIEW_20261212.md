@@ -3,7 +3,7 @@
 **Date:** 2026-12-12
 **Base:** branch `dev` at `af4e71c`
 **Scope:** fixes for the findings H1, M1-M6 and L1-L10 of the code review of
-2026-12-12, and for the inconsistencies between the documentation and the code
+2026-12-12 (doc/CODEREVIEW_20261212.md), and for the inconsistencies between the documentation and the code
 that the review listed. cpp-expert agents analyzed each item, proposed the
 patches, and verified the combined change under sanitizers.
 
