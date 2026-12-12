@@ -211,6 +211,10 @@ private:
   // zero-IF server where ifshift=auto wanted it; settle() then skips the
   // same warning.
   bool m_shift_off_warned = false;
+  // The automatic choice skipped a stage with a fractional rate
+  // (choose_decimation()); m_skipped_stage is that stage.
+  bool m_stage_skipped = false;
+  std::uint32_t m_skipped_stage = 0;
 
   // Receive thread state. m_state_mutex guards m_sync (written by the
   // thread during streaming) and m_thread_error from start() on.

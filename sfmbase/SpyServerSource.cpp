@@ -548,6 +548,7 @@ bool SpyServerSource::choose_decimation(const Settings &s) {
   // and the station's upper side reaches Fs/2.
   m_zero_if = zero_if_server();
   m_shift_off_warned = false;
+  m_stage_skipped = false;
   const bool want_shift = s.ifshift == IfShift::On ||
                           (s.ifshift == IfShift::Auto && auto_shift_server());
   const double shift_rate = 2.0 * target;
@@ -609,6 +610,12 @@ bool SpyServerSource::choose_decimation(const Settings &s) {
       }
     }
     if (found_exact) {
+      if (n != n_exact) {
+        // Reported by print_specific_parms(): the stage the rule would
+        // take without the preference.
+        m_skipped_stage = n;
+        m_stage_skipped = true;
+      }
       n = n_exact;
     }
   }
@@ -739,6 +746,15 @@ void SpyServerSource::print_specific_parms() const {
                spyserver::stream_format_name(m_format),
                m_info.forced_iq_format != 0 ? " (forced by the server)" : "",
                m_block_length);
+  if (m_stage_skipped) {
+    fmt::println(stderr,
+                 "SpyServer: decimation {} ({} Hz) skipped, its rate is not "
+                 "an integer; decimation={} selects it",
+                 m_skipped_stage,
+                 static_cast<double>(m_info.maximum_sample_rate) /
+                     static_cast<double>(std::uint64_t{1} << m_skipped_stage),
+                 m_skipped_stage);
+  }
   if (m_gain_sent) {
     fmt::println(stderr, "SpyServer: gain index {} (0 to {})", m_gain,
                  m_info.maximum_gain_index);
