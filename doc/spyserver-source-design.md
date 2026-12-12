@@ -641,7 +641,7 @@ Notes on the HF+ rows (2026-12-12):
 - 768 kHz: seen on server D (2026-12-09 and 2026-12-10). The stage count was not recorded; the row stops at stage 5. Those runs predate `e9e2178`, so they used the shift (or `ifshift=off`, which gives the defaults in the table: FM 384 000 Hz, AM 48 000 Hz).
 - 512 kHz: seen on server C (2026-12-09, FM, int16: stage 0). The stage count was not recorded, and the 48k default is computed, not seen.
 - 384 kHz: seen on server D (`DecimationStageCount` 7; the client accepts 0 to 6). FM chose stage 0 and AM stage 3, both without the resampler.
-- With `ifshift=on` the automatic choice needs twice the target rate. FM: stage 0 at 1475 kHz (1 475 000 Hz) and at 768 kHz (768 000 Hz); at 512 kHz and 384 kHz no stage reaches 768 000 Hz, and `configure()` fails with "ifshift=on needs an IQ rate of at least 768000 Hz". 48k modes (96 000 Hz needed): stage 3 at 1475 kHz (184 375 Hz) and at 768 kHz (96 000 Hz), stage 2 at 512 kHz (128 000 Hz) and at 384 kHz (96 000 Hz). These follow from `choose_decimation()`. On server D (section 11, 2026-12-09 and 2026-12-10) the 768 kHz cases and the 384 kHz cases were run (FM error and AM at 96 000 Hz as stated); the 1475 kHz and 512 kHz cases were not.
+- With `ifshift=on` the automatic choice needs twice the target rate. FM: stage 0 at 1475 kHz (1 475 000 Hz) and at 768 kHz (768 000 Hz); at 512 kHz and 384 kHz no stage reaches 768 000 Hz, and `configure()` fails with "ifshift=on needs an IQ rate of at least 768000 Hz". 48k modes (96 000 Hz needed): stage 3 at 1475 kHz (184 375 Hz) and at 768 kHz (96 000 Hz), stage 2 at 512 kHz (128 000 Hz) and at 384 kHz (96 000 Hz). These follow from `choose_decimation()`. On server D (section 11, 2026-12-09 and 2026-12-10) the 768 kHz cases and the 384 kHz cases were run (FM error and AM at 96 000 Hz as stated); the 1475 kHz cases were run on server D on 2026-12-12 (section 11, last entries) and gave the stages stated; the 512 kHz cases were not run.
 
 Fallback when the server's `MinimumIQDecimation` (m) leaves no stage at or above the target. The source uses stage `m`, prints the warning of section 5.5, and `IfResampler` upsamples. Examples in FM mode (target 384 kHz):
 
@@ -1785,3 +1785,25 @@ The user asked what the 5.4 ppm rate truncation at 1475000 Hz (section 5.6) real
 - Change: in the automatic choice, `choose_decimation()` takes the largest stage at or above the target whose rate is an integer (`MaximumSampleRate` divisible by 2^n, new `stage_rate_exact()`), and a fractional stage only when no exact one reaches the target. Explicit `srate=` and `decimation=` are unchanged. Every default in section 5.6 except the 1475 kHz 48k modes is already exact, so only that default changes: from 92187 Hz (stage 4) to 184375 Hz (stage 3), at twice the network rate (5.9 instead of 2.95 Mb/s with int16).
 - Tests: srctest 134 checks (4 new: AM at 1475000 Hz gives 184375 Hz; the same with `ifshift=on`; explicit `decimation=4` still gives 92187 Hz; with `MinimumIQDecimation` 4 the automatic choice falls back to 92187 Hz) pass under ASan/UBSan. On server D, AM 954 kHz automatic: "IQ rate 184375 Hz (1475000 Hz / 2^3)", ratio 3.84114583, no drops; FM 82.5 MHz automatic: 737500 Hz (stage 1) as before, no drops.
 - Follow-up at the user's request: a startup notice when the preference skips a fractional stage. `choose_decimation()` records the stage the rule would take without the preference, and `print_specific_parms()` prints it after the IQ rate line, with the server's real rate. It is not printed for an explicit `srate=` or `decimation=`, nor when no exact stage reaches the target. srctest 138 checks (4 new) pass under ASan/UBSan. On server D, AM 954 kHz: "SpyServer: decimation 4 (92187.5 Hz) skipped, its rate is not an integer; decimation=4 selects it", 10 s, no drops.
+
+### 2026-12-12: server D (HF+ at 1475000 Hz): `ifshift=on`
+
+The 1475 kHz `ifshift=on` cases of section 5.6, at the user's request. Server D: Airspy HF+ at 1475000 Hz, gain index 10, int16. Build: the scratch build with the code of `e69c36f`. 20 s each, `-v -W`.
+
+| | FM 82.5 MHz | AM 954 kHz |
+| --- | --- | --- |
+| IQ rate | 1475000 Hz (stage 0) | 184375 Hz (stage 3) |
+| IQ center | 82131250 Hz (`freq` - 368750) | 907907 Hz (`freq` - 46093) |
+| Block | 8192 samples (5.6 ms) | 1024 samples (5.6 ms) |
+| Network rate (int16) | 47.2 Mb/s | 5.9 Mb/s |
+| Socket receive buffer | 1475000 bytes | 262144 bytes |
+| Dropped blocks and samples | 0, 0 | 0, 0 |
+| Queue maximum | 4 | 2 |
+| Decode time | mean 0.8 ms, max 14.7 ms, 3 over the period | mean 0.1 ms, max 1.1 ms, none over |
+| Result | stereo, IF -16.8 dB, ppm median -0.62 | IF -50.4 dB |
+
+- Both stages match section 5.6. The AM run printed no skipped-stage notice: every stage at or above the 96000 Hz target is exact.
+- At 184375 Hz, Fs/4 is 46093.75 Hz; the client sends `freq` - 46093 (integer), so the station is 0.75 Hz off the IQ center. The comment in `choose_decimation()` covers this (less than 1 Hz, absorbed by the demodulators); AM follows the carrier.
+- FM with the shift at 1475000 Hz is the most demanding setting tested: about 14 percent of real time for decoding (three blocks over the 5.6 ms period, absorbed by the queue) and 47.2 Mb/s on the network, against 23.6 Mb/s for the default of 737500 Hz without the shift.
+
+Result: `ifshift=on` works at 1475000 Hz as specified; no problem found.
