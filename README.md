@@ -138,6 +138,7 @@ CMake also prints a warning at configure time when a submodule is not at its pin
 ## Basic command options
 
 * `-m devtype` is modulation type, one of `fm`, `nbfm`, `am`, `dsb`, `usb`, `lsb`, `cw`, `wspr` (default fm)
+  * In `cw` mode the IF AGC holds its gain for 500 ms after a key-down, then raises it slowly (20 dB in about 0.5 s), so the noise stays low in key-up gaps. After a strong in-band burst, reception returns in about 0.8 s. See doc/CW\_AGC\_RESULTS\_20261212.md
 * `-t devtype` is mandatory and must be `airspy` for Airspy R2 / Airspy Mini, `airspyhf` for Airspy HF+, `rtlsdr` for RTL-SDR, `filesource` for the File Source driver, and `spyserver` for an Airspy SpyServer.
 * `-q` Quiet mode.
 * `-v` Show output/queue/SDR drop counters on the status line (a summary is printed at exit unless `-q` is used)

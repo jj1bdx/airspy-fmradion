@@ -76,7 +76,22 @@ AmDecoder::AmDecoder(const IQSampleCoeff &amfilter_coeff, const ModType mode)
               ((m_mode == ModType::CW) || (m_mode == ModType::WSPR))
                   ? 0.0006
                   // default value
-                  : 0.0003)
+                  : 0.0003,
+              // CW only: a hang AGC, so that the noise does not rise in the
+              // key-up gaps (see doc/CW_AGC_PLAN_20261212.md).
+              // release_rate: 20 dB in about 0.5 s (0.0006: 80 ms)
+              (m_mode == ModType::CW)
+                  ? 0.0001
+                  : (m_mode == ModType::WSPR ? 0.0006 : 0.0003),
+              // hang_samples: 500 ms, longer than the 7-dit word gap at
+              // 17 wpm and above; in longer gaps the slow release keeps
+              // the noise low
+              (m_mode == ModType::CW)
+                  ? static_cast<unsigned int>(0.5 * internal_rate_pcm)
+                  : 0,
+              // fast_floor: below -40 dB, rise at the attack rate (startup
+              // and recovery from a strong burst)
+              (m_mode == ModType::CW) ? 0.0001 : 0.0)
 
       // fine tuner for CW pitch shifting (shift up 500Hz)
       // sampling rate: 48kHz

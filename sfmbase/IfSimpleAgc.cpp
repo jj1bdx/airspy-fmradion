@@ -22,16 +22,26 @@
 
 IfSimpleAgc::IfSimpleAgc(const float initial_gain, const float max_gain,
                          const float rate)
+    : IfSimpleAgc(initial_gain, max_gain, rate, rate, 0, 0.0f) {}
+
+IfSimpleAgc::IfSimpleAgc(const float initial_gain, const float max_gain,
+                         const float rate, const float release_rate,
+                         const unsigned int hang_samples,
+                         const float fast_floor)
     // Initialize member fields
     : m_initial_gain(initial_gain), m_max_gain(max_gain),
-      m_distortion_rate(rate) {
+      m_distortion_rate(rate), m_release_rate(release_rate),
+      m_hang_samples(hang_samples), m_fast_floor(fast_floor) {
   // A positive gain stays positive only if the ratio floor is positive.
   assert(m_initial_gain > 0.0f);
   reset_gain();
 }
 
 // Reset AGC gain to the initial_gain.
-void IfSimpleAgc::reset_gain() { m_current_gain = m_initial_gain; }
+void IfSimpleAgc::reset_gain() {
+  m_current_gain = m_initial_gain;
+  m_hang_count = 0;
+}
 
 // IF AGC based on the Tisserand-Berviller algorithm
 // Target level = 1.0
@@ -45,12 +55,31 @@ void IfSimpleAgc::process(const IQSampleVector &samples_in,
     IQSample x = samples_in[i];
     IQSample x2 = x * m_current_gain;
     samples_out[i] = x2;
-    float z = 1.0f + (m_distortion_rate * (1.0f - std::norm(x2)));
+    const float power = std::norm(x2);
+    // Attack (gain falls) at m_distortion_rate. Release (gain rises) at
+    // m_release_rate, or at m_distortion_rate far below the target.
+    const float rate = ((power > 1.0f) || (power < m_fast_floor))
+                           ? m_distortion_rate
+                           : m_release_rate;
+    float z = 1.0f + (rate * (1.0f - power));
     // Lower limit of z: the first-order Taylor approximation of
     // exp(d * (1 - |y|^2)) is only valid for small d * |1 - |y|^2|.
     // Without the limit, a large overshoot makes z <= 0.
     if (z < min_ratio) {
       z = min_ratio;
+    }
+    // Hang: hold the gain for m_hang_samples samples after the last sample
+    // that lowered it, so that short key-up gaps of a CW signal keep the
+    // key-down gain and the noise does not rise in them.
+    if (m_hang_samples > 0) {
+      if (power > 1.0f) {
+        m_hang_count = m_hang_samples;
+      } else if (m_hang_count > 0) {
+        --m_hang_count;
+        if (z > 1.0f) {
+          z = 1.0f;
+        }
+      }
     }
     m_current_gain *= z;
     // Check if m_current_gain is finite

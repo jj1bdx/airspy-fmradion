@@ -40,6 +40,18 @@ public:
   // gain-change rate factor (d = Ts / (2 * tau) in the paper).
   IfSimpleAgc(const float initial_gain, const float max_gain, const float rate);
 
+  // Construct IF AGC with a hang and a separate release rate:
+  // - after any sample that lowers the gain (|y|^2 > 1), the gain is not
+  //   raised for hang_samples samples;
+  // - after that, the gain rises at release_rate, or at rate while |y|^2 is
+  //   below fast_floor (so that the gain reaches a weak signal quickly at
+  //   startup and after a strong burst).
+  // With release_rate equal to rate and hang_samples 0, this is the same as
+  // the constructor above.
+  IfSimpleAgc(const float initial_gain, const float max_gain, const float rate,
+              const float release_rate, const unsigned int hang_samples,
+              const float fast_floor);
+
   // Lower limit of the per-sample gain ratio z = 1 + rate * (1 - |y|^2).
   // Without this limit, z becomes zero or negative when
   // |y|^2 >= 1 + 1 / rate, which makes the gain zero, negative, or divergent.
@@ -62,6 +74,10 @@ private:
   float m_current_gain;
   const float m_max_gain;
   const float m_distortion_rate;
+  const float m_release_rate;
+  const unsigned int m_hang_samples;
+  const float m_fast_floor;
+  unsigned int m_hang_count = 0;
 };
 
 #endif
