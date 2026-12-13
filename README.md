@@ -2,7 +2,7 @@
 
 # airspy-fmradion
 
-* Version 20261130-0
+* Version 20261213-0
 * For macOS and Linux
 
 ## Contributing
