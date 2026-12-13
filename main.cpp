@@ -1455,7 +1455,7 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
 
     // Set nominal audio volume (-6dB) when IF squelch is open,
     // set to zero volume if the squelch is closed.
-    Utility::adjust_gain(audiosamples, if_rms >= squelch_level ? 0.5 : 0.0);
+    Utility::adjust_gain(audiosamples, if_rms >= squelch_level ? 0.5f : 0.0f);
     decode_stats.record(static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - decode_start)

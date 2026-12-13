@@ -272,7 +272,7 @@ inline void FmDecoder::demod_stereo(const SampleVector &samples_baseband,
   // }
   volk_32f_x2_multiply_32f(samples_rawstereo.data(), samples_rawstereo.data(),
                            samples_baseband.data(), n);
-  Utility::adjust_gain(samples_rawstereo, 2.0);
+  Utility::adjust_gain(samples_rawstereo, 2.0f);
 }
 
 // Duplicate mono signal in left/right channels.

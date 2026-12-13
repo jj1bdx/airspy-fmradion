@@ -137,12 +137,13 @@ inline void samples_mean_rms(const IQSampleDecodedVector &samples, float &mean,
   rms = std::sqrt(vsumsq / n);
 }
 
-// Simple linear gain adjustment.
-inline void adjust_gain(SampleVector &samples, double gain) {
-  for (unsigned int i = 0, n = samples.size(); i < n; i++) {
-    double amplitude = samples[i] * gain;
-    samples[i] = amplitude;
-  }
+// Simple linear gain adjustment, in place.
+// volk_32f_s32f_multiply_32f computes samples[i] * gain in float. The result
+// is the same as computing in double and rounding to float when gain is
+// exactly representable as a float (for example 2.0, 0.5 or 0.0).
+inline void adjust_gain(SampleVector &samples, float gain) {
+  const unsigned int n = samples.size();
+  volk_32f_s32f_multiply_32f(samples.data(), samples.data(), gain, n);
 }
 
 // Sleep in milliseconds.

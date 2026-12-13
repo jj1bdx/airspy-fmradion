@@ -90,7 +90,7 @@ void NbfmDecoder::process(const IQSampleVector &samples_in,
   m_audiofilter.process(m_buf_baseband, m_buf_baseband_filtered);
 
   // Adjust gain by -3dB (0.707)
-  const double audio_gain = std::pow(10.0, (-3.0 / 20.0));
+  const float audio_gain = static_cast<float>(std::pow(10.0, (-3.0 / 20.0)));
   Utility::adjust_gain(m_buf_baseband_filtered, audio_gain);
 
   // Just return mono channel; swap to keep both buffers' allocations.
