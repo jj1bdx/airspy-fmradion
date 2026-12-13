@@ -2,6 +2,8 @@
 
 airspy-fmradion requires libsndfile 1.1 or later, which supports the MP3 output file capability (`-C`). CMake stops at configure time with an older version.
 
+The WAV header check of the File Source driver (`-t filesource`) follows the header parser of libsndfile 1.2.2. Other versions have not been checked against it; with them, use input files from trusted sources only.
+
 ## MP3 capability
 
 * libsndfile 1.1 and later is MP3-capable when LAME is installed.

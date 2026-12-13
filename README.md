@@ -59,7 +59,7 @@ Required libraries:
 * [Airspy library](https://github.com/airspy/airspyone_host)
 * [Airspy HF library](https://github.com/airspy/airspyhf)
 * [RTL-SDR library](http://sdr.osmocom.org/trac/wiki/rtl-sdr)
-* [libsndfile](https://github.com/erikd/libsndfile) 1.1 or later
+* [libsndfile](https://github.com/libsndfile/libsndfile) 1.1 or later
 * [VOLK](https://www.libvolk.org/)
 * [PortAudio](http://www.portaudio.com)
 
@@ -116,6 +116,7 @@ brew install volk
 
 * libsndfile 1.1 or later is required; CMake stops at configure time with an older version.
 * If your distribution ships an older version, install libsndfile as described in [libsndfile.md](libsndfile.md).
+* The WAV header check of the File Source driver follows the header parser of libsndfile 1.2.2. Other versions have not been checked against it; with them, use input files from trusted sources only.
 
 ## Installation
 
@@ -273,7 +274,7 @@ USB DAC, against an analog FM radio receiving the same broadcast (macOS
 
 * `freq=<int>` Frequency of radio station in Hz.
 * `srate=<int>` IF sample rate in Hz.
-* `filename=<string>` Source file name. The file must be a regular file (not a pipe or a device). Without `raw`, it must be a WAV (RIFF/RIFX `WAVE`, including WAVE_FORMAT_EXTENSIBLE) or Wave64 file; other containers are rejected before libsndfile parses them. A WAV file must have two channels (I and Q). Supported encodings: `FLOAT`, `S24_LE`, `S16_LE`, `S8` (`PCM_S8`), `U8`. Input files are parsed by libsndfile; use only files from trusted sources.
+* `filename=<string>` Source file name. The file must be a regular file (not a pipe or a device). Without `raw`, it must be a WAV (RIFF/RIFX `WAVE`, including WAVE_FORMAT_EXTENSIBLE) or Wave64 file; other containers are rejected before libsndfile parses them. A WAV file must have two channels (I and Q). Before libsndfile opens the file, the chunks up to the `fmt ` chunk are checked: the format must be PCM or IEEE float, and a header layout that libsndfile 1.2.2 could parse differently is rejected (for example a chunk with an odd size or a non-printable ID before the `fmt ` chunk, or, in a Wave64 file, a chunk after the data chunk). Supported encodings: `FLOAT`, `S24_LE`, `S16_LE`, `S8` (`PCM_S8`), `U8`. Input files are parsed by libsndfile; use only files from trusted sources.
 * `zero_offset` Set if the source file is in zero offset, which requires Fs/4 IF shifting.
 * `blklen=<int>` Set block length in samples.
 * `raw` Set if the file is raw binary.

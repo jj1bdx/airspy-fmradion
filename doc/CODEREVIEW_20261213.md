@@ -100,7 +100,7 @@ I also ran live tests against SpyServer "server D" (an Airspy HF+ at 384 kHz), w
 - **The CVEs that apply to WAV input**, the only container the header gate lets through:
   - CVE-2026-109828: a use-after-free in `wavlike_subchunk_parse`.
   - CVE-2026-88386: a misaligned access in the WAV fmt chunk parser.
-  - CVE-2026-37555: an integer overflow in the IMA-ADPCM decoder, an incomplete fix of CVE-2022-33065. It may be reached through the header parse before the sub-format check in FileSource rejects IMA ADPCM. Not tested.
+  - CVE-2026-37555: an integer overflow in the IMA-ADPCM decoder, an incomplete fix of CVE-2022-33065. It may be reached through the header parse before the sub-format check in FileSource rejects IMA ADPCM. Not tested in this review. After the fixes, crafted files showed that the IMA ADPCM setup was still reachable past the new format tag check; see "Follow-up: stricter WAV header check" in doc/FIXES_CODEREVIEW_20261213.md.
 - **The CVEs that the gate removes:** CVE-2026-88372 (MAT4), CVE-2025-52194 (IRCAM), and the AIFF, AU and Ogg parsers.
 - **The CVEs in MP3 encoding:** CVE-2024-50613 (a reachable assertion in `mpeg_l3_encode.c`) and CVE-2025-56226 (a memory leak at MP3 encoder initialization) apply to `-C`, as denial of service at most.
 - **Effect:** unchanged from yesterday's M4. Input files must be trusted, as the README now says.

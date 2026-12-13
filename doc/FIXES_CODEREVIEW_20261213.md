@@ -90,7 +90,8 @@
 - **Format tag check:** `check_wav_format_tag()` walks the RIFF, RIFX and Wave64 chunks up to the fmt chunk, with bounds checks against the file size and a limit of 256 chunks.
   - **Accepted:** format tag 1 (PCM), 3 (IEEE float), or 0xFFFE whose subformat is PCM or float.
   - **Rejected before `sf_open_fd()`:** every other tag (IMA ADPCM, MS ADPCM, A-law, MP3, and so on), data before fmt, a short fmt chunk, and a chunk that runs past the end of the file.
-  - **What it does not cover:** IMA ADPCM, the codec of CVE-2026-37555, no longer reaches libsndfile's codec setup. The use-after-free in `wavlike_subchunk_parse` (CVE-2026-109828) and the misaligned access in the fmt parser (CVE-2026-88386) are inside the parser itself and need a libsndfile update. Input files must still be trusted.
+  - **Later correction:** this walk did not always find the same fmt chunk as libsndfile, so a crafted file could still reach the IMA ADPCM setup. See "Follow-up: stricter WAV header check" below.
+  - **What it does not cover:** IMA ADPCM, the codec of CVE-2026-37555, no longer reaches libsndfile's codec setup (with the follow-up below). The use-after-free in `wavlike_subchunk_parse` (CVE-2026-109828) and the misaligned access in the fmt parser (CVE-2026-88386) are inside the parser itself and need a libsndfile update. Input files must still be trusted.
 - **Channel count:** a WAV input must have two channels (I and Q). A mono or 6-channel file is rejected with a message.
 - **Other changes:**
   - `open()` uses `O_NOCTTY | O_CLOEXEC`.
@@ -147,7 +148,7 @@
   - Once SIGPIPE was ignored (L7), a broken stderr made that call throw, and an exception that leaves a thread calls `std::terminate()`.
   - Test: a truncated file input with stderr piped into a reader that exits. The merged tree exited 134; with the fix it exits 1.
   - `SpyServerSource::run()` also gets a `catch (...)`.
-- **V2:** the Wave64 bound in `check_wav_format_tag()` is checked before the padding is added. It was not memory-unsafe, because every read was bounded, but a hostile length could skip the check.
+- **V2:** the Wave64 bound in `check_wav_format_tag()` is checked before the padding is added. It was not memory-unsafe, because every read was bounded, but a hostile length could skip the check. The follow-up below replaced this walk.
 
 ## Documentation fixes
 
@@ -205,7 +206,8 @@
 - **Rejected WAV inputs:**
   - files with a channel count other than 2;
   - compressed formats;
-  - files whose fmt chunk is not reachable within 256 chunks.
+  - files whose fmt chunk is not reachable within 256 chunks;
+  - with the follow-up below, header layouts that libsndfile 1.2.2 could parse differently.
 - **SpyServer:**
   - a server that sends a message slowly fails after `timeout`;
   - the first signal ends the connect wait and the handshake;
@@ -265,3 +267,36 @@ Apple clang on macOS. Scratch builds only; the repository `build/` was not used.
 - A mid-run `-T` write error. Only the check at close was tested, with a closed stdout.
 - A failed `std::thread` construction, and a stuck writer in `SpyServerSource::stop()`.
 - Whether the changed `-E 36` output on the three recordings sounds better or worse.
+
+## Follow-up: stricter WAV header check
+
+An automated security review of the commit reported that `check_wav_format_tag()` and libsndfile could find different fmt chunks in the same file. A cpp-expert agent compared the walk with the header parser of libsndfile 1.2.2 (`src/wav.c`, `src/w64.c`, `src/wavlike.c`) and tested crafted files.
+
+**Differences confirmed with crafted files** (the old check accepted the file, and libsndfile set up the IMA ADPCM decoder):
+
+- **RIFX:** a chunk ID that is not printable at an unaligned position. libsndfile steps back 3 bytes and parses again, and finds a hidden IMA fmt chunk.
+- **RIFF:** a `fact` chunk shorter than 4 bytes. libsndfile always reads 4 bytes and lands on a hidden IMA fmt chunk.
+- **Wave64:** libsndfile uses the last fmt chunk, not the first.
+- **Wave64:** libsndfile compares a weak hash of each GUID, so a chunk with another GUID can be its fmt chunk.
+- **Wave64:** after the data chunk, libsndfile skips 24 bytes too many and can land on a fmt chunk.
+
+Odd chunk sizes are padded to even by libsndfile 1.2.2, as the old walk did, so that rule caused no difference.
+
+**New rules** (`sfmbase/FileSource.cpp`):
+
+- **RIFF and RIFX, before the fmt chunk:** reject a chunk ID that is not 4 printable ASCII characters, an odd size, a size of 2^31 or more, a `fact` chunk shorter than 4 bytes, a `LIST` chunk that is not a plain `INFO` list, and the chunks that libsndfile parses in its own way (`RIFF`, `RIFX`, `data`, `PEAK`, `cue `, `smpl`, `acid`, `INFO`, `cart`).
+- **Wave64:** reject a size that is not a multiple of 8, a second fmt chunk, a GUID that has the hash of a chunk libsndfile handles but is not that chunk's GUID, a `fact` chunk other than 32 bytes, and any chunk after the data chunk.
+
+**Files that libsndfile accepts but the check now rejects:** an odd-sized chunk or one of the listed chunks before the fmt chunk, a Wave64 file with a chunk after the data chunk, and a Wave64 fmt chunk of 18 bytes. None of the test files has such a layout.
+
+**Tests:**
+
+- No warnings in the Release and ASan+UBSan builds.
+- 21/21 outputs (7 test files in fm, am and nbfm) byte-identical to `dd1f342`; 6/6 under ASan, with no reports.
+- About 44 crafted hostile files rejected before `sf_open_fd()`. A RIFF file with two fmt chunks (PCM first) passes the check; libsndfile uses the first one and then fails to open the file.
+- 13 valid layouts still accepted, including `LIST`/INFO, `JUNK`, `bext`, `fact` and `auxi` before the fmt chunk, RIFX, float and Wave64.
+- A property fuzz of about 1.23 million generated headers: libsndfile never read a format tag other than PCM, float or EXTENSIBLE in a file the check accepted. The old check failed on 55 of 60,000 such files.
+
+**Remaining issue:** a `LIST` chunk after the fmt chunk with a sub-chunk size from 0xFFFFFFF4 to 0xFFFFFFFC makes libsndfile 1.2.2 loop forever inside `sf_open_fd()`. The check does not look past the fmt chunk. Input files must still come from trusted sources.
+
+**Version:** the rules follow libsndfile 1.2.2. Other versions, including 1.1.x, which CMake accepts, have not been checked.
