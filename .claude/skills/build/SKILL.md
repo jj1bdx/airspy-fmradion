@@ -85,8 +85,9 @@ cmake --build build-asan --target all
 the C++ code only.
 
 VOLK (`libvolk`) is used for vectorized float operations (e.g.,
-`volk_64f_convert_32f`). Run `volk_profile` once after installation to
-generate device-optimized kernel selection.
+`volk_32fc_s32f_atan2_32f` in `PhaseDiscriminator`, and the dot products
+in the FIR filters and `MultipathFilter`). Run `volk_profile` once after
+installation to generate device-optimized kernel selection.
 
 ## MP3 output and libsndfile
 

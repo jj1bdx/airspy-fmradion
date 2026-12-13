@@ -15,7 +15,8 @@ Source subclass (AirspySource / AirspyHFSource / RtlSdrSource / FileSource /
     ↓  [separate thread, pushes IQSampleVector]
 DataBuffer<IQSample>  ← thread-safe queue with condition variable
     ↓  [main thread pulls]
-FourthConverterIQ     ← Fs/4 downconversion for zero-IF devices (Airspy HF+, RTL-SDR)
+FourthConverterIQ     ← Fs/4 downconversion for zero-IF devices (Airspy HF+, RTL-SDR,
+                        SpyServer with the Fs/4 shift)
     ↓
 IfResampler           ← r8brain-based rational resampler to decoder's target rate
     ↓
@@ -31,9 +32,12 @@ AudioOutput (SndfileOutput or PortAudioOutput)
 | `IQSample` | `std::complex<float>` | Raw IF samples |
 | `IQSampleVector` | `std::vector<IQSample>` | Block of IF samples |
 | `IQSampleDecoded` | `float` | Phase-discriminated baseband sample |
-| `Sample` | `double` | Audio sample |
-| `SampleVector` | `std::vector<double>` | Audio block |
+| `IQSampleDecodedVector` | `std::vector<float>` | Block of baseband samples |
+| `Sample` | `float` | Audio sample |
+| `SampleVector` | `std::vector<Sample>` | Audio block |
 | `IQSampleCoeff` | `std::vector<float>` | FIR filter coefficients for IQ path |
+| `SampleCoeff` | `std::vector<float>` | FIR filter coefficients for audio path |
+| `DoubleVector` | `std::vector<double>` | r8brain resampler input buffers |
 
 Enums also live in `SoftFM.h`: `FilterType`, `DevType`, `ModType`,
 `OutputMode`, `PilotState`.
@@ -54,8 +58,10 @@ All SDR frontends implement the abstract `Source` interface
 
 Low-IF sources (Airspy R2/Mini output real low-IF, not zero-IF) skip the
 `FourthConverterIQ` step — controlled by `is_low_if()`. `SpyServerSource`
-also returns true: the server's per-client DDC already centers the I/Q
-stream on the requested frequency, so no Fs/4 shift is needed.
+returns `!m_fs4_shift`: true unless the Fs/4 shift is on. The `ifshift=`
+key (`auto`, `on`, `off`) selects the shift; `auto` turns it on for zero-IF
+servers other than Airspy HF+ (see `auto_shift_server()`), if the I/Q rate
+is at least twice the demodulator rate.
 
 ## SpyServer source
 
