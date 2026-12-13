@@ -19,17 +19,20 @@
 #ifndef INCLUDE_FOURTHCONVERTERIQ_H
 #define INCLUDE_FOURTHCONVERTERIQ_H
 
+#include <cstddef>
+
 #include "SoftFM.h"
 
 // Converting Fs/4 tuner.
+// Sample n is multiplied by (-j)^n for downconversion and by (+j)^n for
+// upconversion. Each multiplication is a swap of the real and imaginary
+// parts and/or a sign change, so the result is exact.
 class FourthConverterIQ {
 public:
   // Construct Fs/4 downconverting tuner.
   // up : true if upconverting
   //    : false if downconverting
-  FourthConverterIQ(bool up)
-      : m_index(0), m_tblidx0(up ? 3 : 1), m_tblidx1(up ? 0 : 2),
-        m_tblidx2(up ? 1 : 3), m_tblidx3(up ? 2 : 0) {
+  FourthConverterIQ(bool up) : m_up(up), m_phase(0) {
     // do nothing
   }
   // Process samples.
@@ -37,56 +40,104 @@ public:
   // https://www.embedded.com/print/4007186
   inline void process(const IQSampleVector &samples_in,
                       IQSampleVector &samples_out) {
-    unsigned int tblidx = m_index;
-    unsigned int n = samples_in.size();
+    const std::size_t n = samples_in.size();
 
     samples_out.resize(n);
 
-    for (unsigned int i = 0; i < n; i++) {
-      IQSample y;
-      const IQSample &s = samples_in[i];
-      const IQSample::value_type re = s.real();
-      const IQSample::value_type im = s.imag();
-      switch (tblidx) {
-      // downconvert: +1, +j, -1, -j
-      // upconvert: +1, -j, -1, +j
-      case 0:
-        // multiply +1
-        y = s;
-        tblidx = m_tblidx0;
-        break;
-      case 1:
-        // multiply +j
-        y = IQSample(im, -re);
-        tblidx = m_tblidx1;
-        break;
-      case 2:
-        // multiply -1
-        y = IQSample(-re, -im);
-        tblidx = m_tblidx2;
-        break;
-      case 3:
-        // multiply -j
-        y = IQSample(-im, re);
-        tblidx = m_tblidx3;
-        break;
-      default:
-        // unreachable, error here;
-        assert(tblidx < 4);
-        break;
-      }
-      samples_out[i] = y;
+    // std::complex<float> may be accessed as an array of two floats.
+    const float *x = reinterpret_cast<const float *>(samples_in.data());
+    float *y = reinterpret_cast<float *>(samples_out.data());
+    // Phase p (0 to 3) multiplies a sample by (-j)^p. Downconversion
+    // advances p by 1 per sample. Upconversion advances it by 3 (that is,
+    // -1 modulo 4), since (-j)^(-n) = (+j)^n.
+    const unsigned int step = m_up ? 3 : 1;
+    unsigned int phase = m_phase;
+    std::size_t i = 0;
+
+    // Process up to 3 samples to reach phase 0.
+    for (; i < n && phase != 0; i++) {
+      rotate(x + 2 * i, y + 2 * i, phase);
+      phase = (phase + step) & 3;
     }
 
-    m_index = tblidx;
+    // Process groups of 4 samples starting at phase 0. The operations of
+    // each group are fixed, so the compiler can vectorize the loop body.
+    const std::size_t n4 = i + ((n - i) & ~static_cast<std::size_t>(3));
+    if (m_up) {
+      // Phases 0, 3, 2, 1: multiply by +1, +j, -1, -j.
+      for (; i < n4; i += 4) {
+        const float *a = x + 2 * i;
+        float *b = y + 2 * i;
+        const float re0 = a[0], im0 = a[1], re1 = a[2], im1 = a[3];
+        const float re2 = a[4], im2 = a[5], re3 = a[6], im3 = a[7];
+        b[0] = re0;
+        b[1] = im0;
+        b[2] = -im1;
+        b[3] = re1;
+        b[4] = -re2;
+        b[5] = -im2;
+        b[6] = im3;
+        b[7] = -re3;
+      }
+    } else {
+      // Phases 0, 1, 2, 3: multiply by +1, -j, -1, +j.
+      for (; i < n4; i += 4) {
+        const float *a = x + 2 * i;
+        float *b = y + 2 * i;
+        const float re0 = a[0], im0 = a[1], re1 = a[2], im1 = a[3];
+        const float re2 = a[4], im2 = a[5], re3 = a[6], im3 = a[7];
+        b[0] = re0;
+        b[1] = im0;
+        b[2] = im1;
+        b[3] = -re1;
+        b[4] = -re2;
+        b[5] = -im2;
+        b[6] = -im3;
+        b[7] = re3;
+      }
+    }
+
+    // Process the remaining 0 to 3 samples.
+    for (; i < n; i++) {
+      rotate(x + 2 * i, y + 2 * i, phase);
+      phase = (phase + step) & 3;
+    }
+
+    m_phase = phase;
   }
 
 private:
-  unsigned int m_index;
-  const unsigned int m_tblidx0;
-  const unsigned int m_tblidx1;
-  const unsigned int m_tblidx2;
-  const unsigned int m_tblidx3;
+  // Multiply one sample by (-j)^phase. In-place use (a == b) is allowed.
+  static inline void rotate(const float *a, float *b, unsigned int phase) {
+    const float re = a[0];
+    const float im = a[1];
+    switch (phase) {
+    case 0:
+      // multiply +1
+      b[0] = re;
+      b[1] = im;
+      break;
+    case 1:
+      // multiply -j
+      b[0] = im;
+      b[1] = -re;
+      break;
+    case 2:
+      // multiply -1
+      b[0] = -re;
+      b[1] = -im;
+      break;
+    default:
+      // phase 3: multiply +j
+      b[0] = -im;
+      b[1] = re;
+      break;
+    }
+  }
+
+  const bool m_up;
+  // Phase of the next sample, 0 to 3.
+  unsigned int m_phase;
 };
 
 #endif
