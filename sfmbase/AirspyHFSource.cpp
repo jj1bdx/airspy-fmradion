@@ -517,11 +517,10 @@ void AirspyHFSource::callback(const float *buf, std::size_t len) {
 
   iqsamples.resize(len / 2);
 
-  for (std::size_t i = 0, j = 0; i < len; i += 2, j++) {
-    float re = buf[i];
-    float im = buf[i + 1];
-    iqsamples[j] = IQSample(re, im);
-  }
+  // buf holds len / 2 interleaved float I/Q pairs, the same layout as
+  // std::complex<float>, which may be accessed as an array of two floats.
+  std::memcpy(reinterpret_cast<float *>(iqsamples.data()), buf,
+              (len / 2) * 2 * sizeof(float));
 
   if (m_buf) {
     m_buf->push(std::move(iqsamples));
