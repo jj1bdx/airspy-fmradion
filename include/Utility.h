@@ -92,13 +92,22 @@ inline bool parse_int(const char *s, int &v, bool allow_unit = false) {
 }
 
 // Compute RMS over the specified IQSample vector.
+// The result is NaN or Inf if any sample is NaN or Inf, or if the sum of the
+// squares overflows the float range. A caller that keeps a running level must
+// test the result with std::isfinite() and skip the update if it is false,
+// otherwise one bad sample makes the running level non-finite for the rest of
+// the run.
 inline float rms_level_sample(const IQSampleVector &samples) {
-  unsigned int n = samples.size();
+  const unsigned int n = samples.size();
   if (n == 0) {
     return 0.0f;
   }
-  volk::vector<float> magnitude_sq;
-  magnitude_sq.resize(n);
+  // Scratch buffer for the squared magnitudes, kept between calls so that
+  // each call does not allocate. It grows to the largest block size.
+  thread_local volk::vector<float> magnitude_sq;
+  if (magnitude_sq.size() < n) {
+    magnitude_sq.resize(n);
+  }
 
   IQSample::value_type level = 0;
 

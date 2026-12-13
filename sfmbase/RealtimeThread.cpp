@@ -37,6 +37,7 @@
 #endif // __APPLE__
 
 #include "RealtimeThread.h"
+#include "StderrLog.h"
 
 #ifdef __APPLE__
 
@@ -476,10 +477,10 @@ bool ProducerPolicy::apply_new(const ThreadSet &before, ThreadSet &after,
       }
     }
     if (fresh.size() != expected) {
-      fmt::println(stderr,
-                   "WARNING: --realtime: {}: {} new threads after the start "
-                   "call (expected {}); using the callback thread only",
-                   d.name, fresh.size(), expected);
+      StderrLog::println(
+          "WARNING: --realtime: {}: {} new threads after the start "
+          "call (expected {}); using the callback thread only",
+          d.name, fresh.size(), expected);
     } else {
       std::size_t done = 0;
       for (const std::size_t i : fresh) {
@@ -488,10 +489,10 @@ bool ProducerPolicy::apply_new(const ThreadSet &before, ThreadSet &after,
         const kern_return_t kr =
             set_time_constraint(after.m_ports[i], d.policy, applied, readback);
         if (kr != KERN_SUCCESS) {
-          fmt::println(stderr,
-                       "WARNING: --realtime: {}: thread_policy_set() failed "
-                       "({}) on a library thread",
-                       d.name, mach_error_string(kr));
+          StderrLog::println(
+              "WARNING: --realtime: {}: thread_policy_set() failed "
+              "({}) on a library thread",
+              d.name, mach_error_string(kr));
           continue;
         }
         const std::lock_guard<std::mutex> lock(d.mutex);
@@ -601,7 +602,7 @@ void ProducerPolicy::tick() {
   }
   // Print outside the lock: a blocked stderr must not hold up the callback.
   if (!message.empty()) {
-    fmt::println(stderr, "{}", message);
+    StderrLog::println("{}", message);
   }
   if (due) {
     check();

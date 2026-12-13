@@ -1555,3 +1555,13 @@ channel is ever found that genuinely needs hundreds of taps — its per-bin
 normalization argument is still untested and may be its strongest feature —
 but "the current `-E` ceiling is the problem" is not supported by any
 measurement here.
+
+## 20. Update (2026-12-13): adaptation gate and re-arm after a burst
+
+The code review of 2026-12-13 (doc/CODEREVIEW_20261213.md, finding M3) found that a short strong burst left the filter distorted for the rest of the run. During the 0.1 to 0.4 s the IF AGC needs to recover, the filter adapted with `error = 1 - |y|^2` close to 1 and moved to a wrong solution. The divergence reset did not fire, because the filter did not diverge. The fix is described in doc/FIXES_CODEREVIEW_20261213.md:
+
+- `MultipathFilter::update_coeff` skips the coefficient update while the window power per tap is outside 0.1 to 10 (`adapt_power_min`, `adapt_power_max`).
+- After 1000 consecutive skipped updates (10.4 ms at 384 kHz), `is_adaptation_stalled()` is true. `FmDecoder` then clears the delay line, keeps the coefficients, and bypasses the filter.
+- After a stall or a reset on divergence, the bypass lasts until 20 consecutive blocks have a mean power after the IF AGC between 0.5 and 2. The startup bypass of 20 blocks is unchanged.
+
+With a 1 kHz tone at 40 kHz deviation, SINAD 2 s after a burst went from 10 to 14 dB back to 106.5 to 107.2 dB with `-E 36`, and from -11 to 11 dB back to 103.5 to 104.4 dB with `-E 100`. Output for a clean signal is unchanged. On three of the seven test recordings the gate also holds the adaptation once while the IF AGC settles after the startup bypass, so their `-E 36` output differs slightly from the earlier code (difference -40 to -76 dB relative to the signal).

@@ -106,6 +106,16 @@ public:
   virtual bool write(const SampleVector &samples) override;
   virtual void output_close() override;
 
+  // Public only so that the callbacks in AudioOutput.cpp can use the type.
+  /// State of the file descriptor that the libsndfile virtual I/O callbacks
+  /// write to. The callbacks record the first write error here, because
+  /// libsndfile's MP3 encoder does not report a failed write to its caller.
+  struct FdSink {
+    int fd = -1;
+    bool failed = false;
+    std::string error;
+  };
+
 private:
   // Add sndfile log info to m_error and set m_zombie flag
   void add_error_log_info(SNDFILE *sf);
@@ -113,8 +123,17 @@ private:
   const unsigned numberOfChannels;
   const unsigned sampleRate;
   int m_fd = -1;
+  FdSink m_sink;
   SNDFILE *m_sndfile = nullptr;
   SF_INFO m_sndfile_sfinfo{};
+  bool m_is_mp3 = false;
+  // True if libsndfile writes through the virtual I/O callbacks (a seekable
+  // descriptor); false if it owns the descriptor (sf_open_fd()).
+  bool m_virtual = false;
+  // True after write() has returned the error of m_sink.
+  bool m_sink_error_reported = false;
+  // Samples limited to [-1, 1] for the MP3 encoder.
+  SampleVector m_clipbuf;
 };
 
 class PortAudioOutput : public AudioOutput {
@@ -148,9 +167,10 @@ public:
   virtual Telemetry telemetry() const override;
 
 private:
-  // Terminate PortAudio
-  // then add PortAudio error string to m_error and set m_zombie flag.
-  void add_paerror(const std::string &msg);
+  // Add msg to m_error, with the PortAudio error string if m_paerror is an
+  // error, and set the m_zombie flag. Terminate PortAudio if terminate is true
+  // (not after a failed Pa_Initialize()).
+  void add_paerror(const std::string &msg, bool terminate = true);
 
   // Write silence_frames of silence; count an underflow report (as a
   // start-up underflow if startup is true). Return success.

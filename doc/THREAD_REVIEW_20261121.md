@@ -1,5 +1,7 @@
 # Review: macOS and Linux behavior, with the focus on `--realtime` (2026-11-21)
 
+Note (2026-12-13): the line references in this document are to the commit it was written for, `fb10012` (the parent of `51f3eb8`, which added this file), and are now stale.
+
 Branch: `dev-macos-realtime-thread` at `fb10012`.
 Method: a read-only source review by the cpp-expert agent. Nothing was
 built, run, or changed. I checked these claims against the code: the

@@ -19,12 +19,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fcntl.h>
 #include <fmt/format.h>
 #include <getopt.h>
@@ -68,8 +70,23 @@
 // in process_signals()
 static std::atomic_bool stop_flag(false);
 
-// Number of termination signals received; the second one forces an exit.
+// Number of termination signals received; a later one forces an exit.
 static std::atomic<int> signal_count(0);
+
+// Time of the first termination signal (CLOCK_MONOTONIC, nanoseconds).
+// Written and read by the signal thread only.
+static std::int64_t first_signal_ns = 0;
+
+// A termination signal that arrives sooner than this after the first one is
+// ignored, so a double Ctrl-C does not skip the normal cleanup of the output.
+static constexpr std::int64_t second_signal_grace_ns = 1000000000;
+
+// Return CLOCK_MONOTONIC in nanoseconds (async-signal-safe).
+static std::int64_t monotonic_ns() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<std::int64_t>(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+}
 
 static void usage() {
   std::string usage_string =
@@ -97,6 +114,7 @@ static void usage() {
       "key for switches\n"
       "                 See below for valid values per device type\n"
       "  -d devidx      Device index, 'list' to show device list (default 0)\n"
+      "                 any other value that is not an integer is an error\n"
       "  -M             Disable stereo decoding\n"
       "  -R filename    Write audio data as raw S16_LE samples\n"
       "                 use filename '-' to write to stdout\n"
@@ -141,8 +159,10 @@ static void usage() {
       "  -T filename    Write pulse-per-second timestamps\n"
       "                 use filename '-' to write to stdout\n"
       "  -X             Shift pilot phase (for Quadrature Multipath Monitor)\n"
-      "                 (-X is ignored under mono mode (-M))\n"
+      "                 (-X is ignored under mono mode (-M) and for\n"
+      "                 modulation types other than fm)\n"
       "  -U             Set deemphasis to 75 microseconds (default: 50)\n"
+      "                 (ignored for modulation types other than fm)\n"
       "  -f filtername  Filter type:\n"
       "                 For FM:\n"
       "                   - wide: same as default\n"
@@ -160,7 +180,9 @@ static void usage() {
       "                   - medium:  +-8kHz\n"
       "                   - narrow:  +-6.25kHz\n"
       "  -l dB          Set IF squelch level to minus given value of dB\n"
-      "  -E stages      Enable multipath filter for FM\n"
+      "                 (range: 0 to 200)\n"
+      "  -E stages      Enable multipath filter for FM (ignored for other\n"
+      "                 modulation types)\n"
       "                 Size this to the echo delay spread\n"
       "                 (For stable reception only:\n"
       "                  turn off if reception becomes unstable)\n"
@@ -169,6 +191,13 @@ static void usage() {
       "                 exclusive)\n"
       "                 (This option affects output pitch and timing:\n"
       "                  use for the output timing compensation only!)\n"
+      "\n"
+      "Long options (--name) must be written in full; abbreviations are\n"
+      "rejected. The values of -l, -r and -L accept the suffixes k, M and G\n"
+      "(1k = 1000) and hexadecimal floating-point numbers.\n"
+      "A second SIGINT, SIGQUIT or SIGTERM sent at least 1 s after the first\n"
+      "one exits at once without closing the output; a second signal within\n"
+      "1 s is ignored.\n"
       "\n"
       "Configuration options for RTL-SDR devices\n"
       "  freq=<int>     Frequency of radio station in Hz (default 100000000)\n"
@@ -179,8 +208,9 @@ static void usage() {
       "  gain=<float>   Set LNA gain in dB, or 'auto',\n"
       "                 or 'list' to just get a list of valid values (default "
       "auto)\n"
-      "  blklen=<int>   Set audio buffer size in seconds (default RTL-SDR "
-      "default)\n"
+      "  blklen=<int>   Block length in IQ samples (default 16384);\n"
+      "                 rounded down to a multiple of 4096, range 4096 to "
+      "65536\n"
       "  agc            Enable RTL AGC mode (default disabled)\n"
       "  antbias        Enable antenna bias (default disabled)\n"
       "\n"
@@ -217,7 +247,8 @@ static void usage() {
       "  freq=<int>        Frequency of radio station in Hz\n"
       "  srate=<int>       IF sample rate in Hz.\n"
       "  filename=<string> Source file name.\n"
-      "                    WAV encodings: FLOAT, S24_LE, S16_LE, U8\n"
+      "                    WAV encodings: FLOAT, S24_LE, S16_LE, S8, U8\n"
+      "                    A WAV file must have two channels (I and Q).\n"
       "  zero_offset       Set if the source file is in zero offset,\n"
       "                    which requires Fs/4 IF shifting.\n"
       "  blklen=<int>      Set block length in samples.\n"
@@ -230,17 +261,20 @@ static void usage() {
       "  port=<int>        Server TCP port (default 5555)\n"
       "  freq=<int>        Frequency of radio station in Hz (default "
       "100000000)\n"
+      "                    (a k suffix means 1000: 100000k)\n"
       "  srate=<int>       IQ sample rate in Hz; must be a rate the server\n"
       "                    offers ('list' to show them). Default: the lowest\n"
       "                    offered rate at or above the demodulator rate\n"
       "                    (384k for FM, 48k for the other modes), or\n"
       "                    twice that with the Fs/4 shift\n"
+      "                    (a k suffix means 1000: 384k)\n"
       "  decimation=<int>  Decimation stage, instead of srate\n"
       "  format=<string>   IQ format: auto, float, int24, int16, uint8\n"
       "                    (default auto: int16, or uint8 for RTL-SDR)\n"
       "  gain=<int>        Gain index; sent only if the server allows "
       "control\n"
-      "  blklen=<int>      Block length in samples (1024 to 65536)\n"
+      "  blklen=<int>      Block length in samples (1024 to 65536; a k suffix\n"
+      "                    means 1000)\n"
       "  timeout=<int>     Connect, handshake and receive timeout in ms\n"
       "                    (default 5000)\n"
       "  ifshift=<string>  Fs/4 shift against the DC spike: auto, on, off\n"
@@ -382,6 +416,11 @@ static void *process_signals(void *arg) {
     case SIGTERM:
       stop_flag.store(true);
       if (signal_count.fetch_add(1) >= 1) {
+        // A signal within the grace period of the first one is ignored
+        // without a message: the normal shutdown is still running.
+        if (monotonic_ns() - first_signal_ns < second_signal_grace_ns) {
+          break;
+        }
         // The first signal did not end the program: something blocks that
         // stop_flag cannot interrupt. Exit at once; destructors do not run,
         // so an output file may lack its final header update or encoder tail.
@@ -390,6 +429,7 @@ static void *process_signals(void *arg) {
         (void)!write(STDERR_FILENO, msg, sizeof(msg) - 1);
         _exit(128 + signum);
       }
+      first_signal_ns = monotonic_ns();
       psignal(signum, "\nStopping by getting signal");
       break;
     default:
@@ -498,7 +538,10 @@ static void print_summary(const AudioOutput &output,
 
 // Main program.
 
-int main(int argc, char **argv) {
+// The source buffer and the source are owned by main(), which stops the source
+// when this function throws.
+static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
+               std::unique_ptr<Source> &up_srcsdr) {
 #ifdef __APPLE__
   // Before any thread exists, so threads created later inherit the QoS class.
   if (const int qos_err =
@@ -542,12 +585,6 @@ int main(int argc, char **argv) {
   std::string filtertype_str("default");
   FilterType filtertype = FilterType::Default;
   std::vector<std::string> devnames;
-  // Declared before the source: the source thread pushes into it, so it must
-  // outlive the source (members are destroyed in reverse order).
-  DataBuffer<IQSample> source_buffer;
-  // The source is moved into the thread (unique_ptr); to share it with the main
-  // thread, use shared_ptr without move.
-  std::unique_ptr<Source> up_srcsdr = nullptr;
   int err;
   pthread_t sigmask_thread_id;
 
@@ -621,7 +658,28 @@ int main(int argc, char **argv) {
 
   const char *optstring = "m:t:c:d:MR:F:W:G:f:l:P:L:T:qvXUE:r:C:";
 
-  while ((c = getopt_long(argc, argv, optstring, longopts, &longindex)) >= 0) {
+  for (;;) {
+    const int arg_index = optind;
+    c = getopt_long(argc, argv, optstring, longopts, &longindex);
+    if (c < 0) {
+      break;
+    }
+    // getopt_long() accepts any unambiguous prefix of a long option name
+    // (--pl for --play). Require the full name.
+    if (c != '?' && arg_index < argc &&
+        strncmp(argv[arg_index], "--", 2) == 0 && argv[arg_index][2] != '\0') {
+      const char *given = argv[arg_index] + 2;
+      const char *full = longopts[longindex].name;
+      const size_t full_length = strlen(full);
+      if (strncmp(given, full, full_length) != 0 ||
+          (given[full_length] != '\0' && given[full_length] != '=')) {
+        fmt::println(stderr,
+                     "ERROR: '{}' is not accepted; use the full option name "
+                     "'--{}'",
+                     argv[arg_index], full);
+        exit(1);
+      }
+    }
     switch (c) {
     case 'm':
       modtype_str.assign(optarg);
@@ -633,8 +691,11 @@ int main(int argc, char **argv) {
       config_str.assign(optarg);
       break;
     case 'd':
-      if (!Utility::parse_int(optarg, devidx)) {
+      // 'list' shows the device list; anything else must be a number.
+      if (strcmp(optarg, "list") == 0) {
         devidx = -1;
+      } else if (!Utility::parse_int(optarg, devidx)) {
+        badarg("-d");
       }
       break;
     case 'M':
@@ -660,8 +721,10 @@ int main(int argc, char **argv) {
       filtertype_str.assign(optarg);
       break;
     case 'l':
+      // 0 to 200 dB: beyond that, 10^(-dB/20) underflows toward 0 and the
+      // squelch would never close.
       if (!Utility::parse_dbl(optarg, squelch_level_db) ||
-          squelch_level_db < 0) {
+          squelch_level_db < 0 || squelch_level_db > 200.0) {
         badarg("-l");
       }
       enable_squelch = true;
@@ -811,6 +874,146 @@ int main(int argc, char **argv) {
     exit(1);
   }
 
+  // -E, -X and -U act on FM only.
+  if (modtype != ModType::FM) {
+    if (multipathfilter_stages > 0) {
+      fmt::println(stderr, "WARNING: -E is ignored unless the modulation "
+                           "type is fm");
+    }
+    if (pilot_shift) {
+      fmt::println(stderr, "WARNING: -X is ignored unless the modulation "
+                           "type is fm");
+    }
+    if (deemphasis_na) {
+      fmt::println(stderr, "WARNING: -U is ignored unless the modulation "
+                           "type is fm");
+    }
+  }
+
+  if (!get_device(devnames, devtype, up_srcsdr, devidx)) {
+    exit(1);
+  }
+
+  if (!(*up_srcsdr)) {
+    fmt::println(stderr, "ERROR source: {}", up_srcsdr->error());
+    exit(1);
+  }
+
+  // Tell the source the demodulator input rate; a source may use it to choose
+  // a default sample rate in configure().
+  const double target_rate = demodulator_target_rate(modtype);
+  up_srcsdr->set_target_rate(target_rate);
+  // The first termination signal sets stop_flag; a source that waits for a
+  // connection or a handshake in configure() checks it and gives up.
+  up_srcsdr->set_cancel_flag(&stop_flag);
+
+  // Configure device and start streaming.
+  if (!up_srcsdr->configure(config_str)) {
+    fmt::println(stderr, "ERROR: configuration: {}", up_srcsdr->error());
+    exit(1);
+  }
+
+  const double freq = up_srcsdr->get_configured_frequency();
+  fmt::print(stderr, "tuned for {:.7g} [MHz]", freq * 1.0e-6);
+  const double tuner_freq = up_srcsdr->get_frequency();
+  if (std::fabs(tuner_freq - freq) > 1.0) {
+    fmt::print(stderr, ", device tuned for {:.7g} [MHz]", tuner_freq * 1.0e-6);
+  }
+  fmt::println(stderr, "");
+
+  double ifrate = up_srcsdr->get_sample_rate();
+  // Rate of the arriving blocks, before the ppm adjustment below.
+  const double source_rate = ifrate;
+
+  unsigned int if_blocksize;
+
+  const bool enable_fs_fourth_downconverter = !(up_srcsdr->is_low_if());
+
+  bool enable_downsampling = true;
+  double if_decimation_ratio = 1.0;
+
+  // Configure blocksize.
+  switch (devtype) {
+  case DevType::Airspy:
+    if_blocksize = 65536;
+    break;
+  case DevType::AirspyHF:
+    // Common settings.
+    if_blocksize = 2048;
+    break;
+  case DevType::RTLSDR:
+    if_blocksize = 16384;
+    break;
+  case DevType::FileSource:
+    if_blocksize = 2048;
+    break;
+  case DevType::SpyServer:
+    // Sets only the status refresh interval; the source derives its own
+    // block length from the IQ rate.
+    if_blocksize = 2048;
+    break;
+  }
+
+  // Status refresh rate.
+  // TODO: ~0.1sec / display (should be tuned)
+  const unsigned int stat_rate =
+      std::max(1u, (unsigned int)((double)ifrate / (double)if_blocksize / 9.0));
+  fmt::println(stderr, "stat_rate = {}", stat_rate);
+
+  // IF rate compensation if requested.
+  if (ifrate_offset_enable) {
+    ifrate *= 1.0 + (ifrate_offset_ppm / 1000000.0);
+  }
+  // The resamplers require strictly positive sample rates.
+  if (!(ifrate > 0)) {
+    fmt::println(stderr, "ERROR: IF sample rate must be positive: {:.9g} [Hz]",
+                 ifrate);
+    exit(1);
+  }
+
+  // Configure if_decimation_ratio.
+  if_decimation_ratio = ifrate / target_rate;
+
+  // Show decoding modulation type.
+  fmt::println(stderr, "Decoding modulation type: {}", modtype_str);
+  if (enable_squelch) {
+    fmt::println(stderr, "IF Squelch level: {:.9g} [dB]",
+                 20 * log10(squelch_level));
+  }
+
+  const double demodulator_rate = ifrate / if_decimation_ratio;
+  const double total_decimation_ratio = ifrate / pcmrate;
+  const double audio_decimation_ratio = demodulator_rate / pcmrate;
+
+  // Guard the IF resampler against extreme upsampling ratios (e.g. -r): r8brain
+  // buffer sizes scale with the ratio and its int lengths overflow; 64x is far
+  // above any legitimate use. See doc/FIXES_CLAUDE_20260610.md (X2).
+  constexpr double max_if_upsampling_ratio = 64.0;
+  if (demodulator_rate / ifrate > max_if_upsampling_ratio) {
+    fmt::println(stderr,
+                 "ERROR: IF sample rate {:.9g} [Hz] is too low for "
+                 "demodulator rate {:.9g} [Hz]",
+                 ifrate, demodulator_rate);
+    exit(1);
+  }
+
+  // Display ifrate compensation if applicable.
+  if (ifrate_offset_enable) {
+    fmt::println(stderr, "IF sample rate shifted by: {:.9g} [ppm]",
+                 ifrate_offset_ppm);
+  }
+
+  // Display filter configuration.
+  fmt::print(stderr, "IF sample rate: {:.9g} [Hz], ", ifrate);
+  fmt::println(stderr, "IF decimation: / {:.9g}", if_decimation_ratio);
+  fmt::print(stderr, "Demodulator rate: {:.8g} [Hz], ", demodulator_rate);
+  fmt::println(stderr, "audio decimation: / {:.9g}", audio_decimation_ratio);
+
+  up_srcsdr->print_specific_parms();
+
+  // Open the PPS file and the audio output only now, after the source is
+  // configured and the rates are checked: a failed configuration must not
+  // truncate an existing output file.
   // Open PPS file.
   if (!ppsfilename.empty()) {
     if (ppsfilename == "-") {
@@ -941,124 +1144,6 @@ int main(int argc, char **argv) {
     exit(1);
   }
 
-  if (!get_device(devnames, devtype, up_srcsdr, devidx)) {
-    exit(1);
-  }
-
-  if (!(*up_srcsdr)) {
-    fmt::println(stderr, "ERROR source: {}", up_srcsdr->error());
-    exit(1);
-  }
-
-  // Tell the source the demodulator input rate; a source may use it to choose
-  // a default sample rate in configure().
-  const double target_rate = demodulator_target_rate(modtype);
-  up_srcsdr->set_target_rate(target_rate);
-
-  // Configure device and start streaming.
-  if (!up_srcsdr->configure(config_str)) {
-    fmt::println(stderr, "ERROR: configuration: {}", up_srcsdr->error());
-    exit(1);
-  }
-
-  const double freq = up_srcsdr->get_configured_frequency();
-  fmt::print(stderr, "tuned for {:.7g} [MHz]", freq * 1.0e-6);
-  const double tuner_freq = up_srcsdr->get_frequency();
-  if (std::fabs(tuner_freq - freq) > 1.0) {
-    fmt::print(stderr, ", device tuned for {:.7g} [MHz]", tuner_freq * 1.0e-6);
-  }
-  fmt::println(stderr, "");
-
-  double ifrate = up_srcsdr->get_sample_rate();
-  // Rate of the arriving blocks, before the ppm adjustment below.
-  const double source_rate = ifrate;
-
-  unsigned int if_blocksize;
-
-  const bool enable_fs_fourth_downconverter = !(up_srcsdr->is_low_if());
-
-  bool enable_downsampling = true;
-  double if_decimation_ratio = 1.0;
-
-  // Configure blocksize.
-  switch (devtype) {
-  case DevType::Airspy:
-    if_blocksize = 65536;
-    break;
-  case DevType::AirspyHF:
-    // Common settings.
-    if_blocksize = 2048;
-    break;
-  case DevType::RTLSDR:
-    if_blocksize = 16384;
-    break;
-  case DevType::FileSource:
-    if_blocksize = 2048;
-    break;
-  case DevType::SpyServer:
-    // Sets only the status refresh interval; the source derives its own
-    // block length from the IQ rate.
-    if_blocksize = 2048;
-    break;
-  }
-
-  // Status refresh rate.
-  // TODO: ~0.1sec / display (should be tuned)
-  const unsigned int stat_rate =
-      std::max(1u, (unsigned int)((double)ifrate / (double)if_blocksize / 9.0));
-  fmt::println(stderr, "stat_rate = {}", stat_rate);
-
-  // IF rate compensation if requested.
-  if (ifrate_offset_enable) {
-    ifrate *= 1.0 + (ifrate_offset_ppm / 1000000.0);
-  }
-  // The resamplers require strictly positive sample rates.
-  if (!(ifrate > 0)) {
-    fmt::println(stderr, "ERROR: IF sample rate must be positive: {:.9g} [Hz]",
-                 ifrate);
-    exit(1);
-  }
-
-  // Configure if_decimation_ratio.
-  if_decimation_ratio = ifrate / target_rate;
-
-  // Show decoding modulation type.
-  fmt::println(stderr, "Decoding modulation type: {}", modtype_str);
-  if (enable_squelch) {
-    fmt::println(stderr, "IF Squelch level: {:.9g} [dB]",
-                 20 * log10(squelch_level));
-  }
-
-  const double demodulator_rate = ifrate / if_decimation_ratio;
-  const double total_decimation_ratio = ifrate / pcmrate;
-  const double audio_decimation_ratio = demodulator_rate / pcmrate;
-
-  // Guard the IF resampler against extreme upsampling ratios (e.g. -r): r8brain
-  // buffer sizes scale with the ratio and its int lengths overflow; 64x is far
-  // above any legitimate use. See doc/FIXES_CLAUDE_20260610.md (X2).
-  constexpr double max_if_upsampling_ratio = 64.0;
-  if (demodulator_rate / ifrate > max_if_upsampling_ratio) {
-    fmt::println(stderr,
-                 "ERROR: IF sample rate {:.9g} [Hz] is too low for "
-                 "demodulator rate {:.9g} [Hz]",
-                 ifrate, demodulator_rate);
-    exit(1);
-  }
-
-  // Display ifrate compensation if applicable.
-  if (ifrate_offset_enable) {
-    fmt::println(stderr, "IF sample rate shifted by: {:.9g} [ppm]",
-                 ifrate_offset_ppm);
-  }
-
-  // Display filter configuration.
-  fmt::print(stderr, "IF sample rate: {:.9g} [Hz], ", ifrate);
-  fmt::println(stderr, "IF decimation: / {:.9g}", if_decimation_ratio);
-  fmt::print(stderr, "Demodulator rate: {:.8g} [Hz], ", demodulator_rate);
-  fmt::println(stderr, "audio decimation: / {:.9g}", audio_decimation_ratio);
-
-  up_srcsdr->print_specific_parms();
-
   // Start reading from device in separate thread.
   up_srcsdr->set_realtime(realtime, quietmode);
   up_srcsdr->set_status_line(!quietmode);
@@ -1070,7 +1155,11 @@ int main(int argc, char **argv) {
 
   // Reported by GitHub @bstalk: (!up_srcadr) doesn't work for gcc of Debian.
   if (!(*up_srcsdr)) {
+    // stop() joins the source thread and collects its error message; without
+    // it error() is empty and the thread would still be joinable at exit.
+    up_srcsdr->stop();
     fmt::println(stderr, "ERROR: source: {}", up_srcsdr->error());
+    audio_output->output_close();
     exit(1);
   }
 
@@ -1174,6 +1263,9 @@ int main(int argc, char **argv) {
   // Initialize moving average object for FM stereo pilot level monitoring.
   const unsigned int pilot_level_average_stages = 10;
   MovingAverage<float> pilot_level_average(pilot_level_average_stages, 0.0f);
+
+  // Set when a write to the audio output fails during the run.
+  bool output_failed = false;
 
   float audio_level = 0;
   double block_time = Utility::get_time();
@@ -1339,7 +1431,11 @@ int main(int argc, char **argv) {
       break;
     }
     // Measure (unsigned int)the average IF level.
-    if_level = 0.75 * if_level + 0.25 * if_rms;
+    // One NaN or Inf block must not leave the level non-finite for the rest of
+    // the run.
+    if (std::isfinite(if_rms)) {
+      if_level = 0.75 * if_level + 0.25 * if_rms;
+    }
 
     const size_t audiosamples_size = audiosamples.size();
     const bool audio_exists = audiosamples_size > 0;
@@ -1383,6 +1479,7 @@ int main(int argc, char **argv) {
         block);
     if (!written) {
       fmt::println(stderr, "\nERROR: AudioOutput: {}", audio_output->error());
+      output_failed = true;
       stop_flag.store(true);
       break;
     }
@@ -1512,17 +1609,29 @@ int main(int argc, char **argv) {
   fmt::println(stderr, "");
 
   // Close audio output. A failed close (for example, a full disk while the
-  // final header is written) is reported; an earlier write error has already
-  // been reported and cleared by error().
+  // final header is written) is reported and also gives exit status 1. A write
+  // error during the run has already been reported and cleared by error(), and
+  // output_failed was set then.
   audio_output->output_close();
   const std::string close_error = audio_output->error();
-  const bool output_failed = !close_error.empty();
-  if (output_failed) {
+  if (!close_error.empty()) {
+    output_failed = true;
     fmt::println(stderr, "ERROR: AudioOutput: {}", close_error);
   }
-  // Close the PPS output file if opened (and not stdout).
-  if ((ppsfile != nullptr) && (ppsfile != stdout)) {
-    fclose(ppsfile);
+  // Close the PPS output file if opened (and not stdout). A write error on it
+  // (for example, a full disk) is reported and also gives exit status 1.
+  if (ppsfile != nullptr) {
+    bool pps_failed = (fflush(ppsfile) != 0);
+    pps_failed = (ferror(ppsfile) != 0) || pps_failed;
+    if ((ppsfile != stdout) && (fclose(ppsfile) != 0)) {
+      pps_failed = true;
+    }
+    ppsfile = nullptr;
+    if (pps_failed) {
+      output_failed = true;
+      fmt::println(stderr, "ERROR: cannot write the timestamp file '{}'",
+                   ppsfilename);
+    }
   }
   // Terminate receiver thread.
   up_srcsdr->stop();
@@ -1550,6 +1659,45 @@ int main(int argc, char **argv) {
   // Destructors of the source driver and other objects
   // will perform the proper cleanup.
   return (source_failed || output_failed) ? 1 : 0;
+}
+
+// Report an exception without throwing again: the exception may come from a
+// write to a closed stderr.
+static void report_exception(const char *what) {
+  (void)fputs("ERROR: exception: ", stderr);
+  (void)fputs(what, stderr);
+  (void)fputs("\n", stderr);
+}
+
+int main(int argc, char **argv) {
+  // A write to a closed pipe must give an EPIPE error, which the output
+  // reports, and not end the process silently. Ignored before any thread
+  // exists.
+  signal(SIGPIPE, SIG_IGN);
+
+  // Declared before the source: the source thread pushes into it, so it must
+  // outlive the source (locals are destroyed in reverse order).
+  DataBuffer<IQSample> source_buffer;
+  // The source is moved into the thread (unique_ptr); to share it with the main
+  // thread, use shared_ptr without move.
+  std::unique_ptr<Source> up_srcsdr;
+
+  try {
+    return run(argc, argv, source_buffer, up_srcsdr);
+  } catch (const std::exception &e) {
+    report_exception(e.what());
+  } catch (...) {
+    report_exception("unknown exception");
+  }
+  // Stop the source thread before the objects are destroyed.
+  stop_flag.store(true);
+  if (up_srcsdr) {
+    try {
+      up_srcsdr->stop();
+    } catch (...) {
+    }
+  }
+  return 1;
 }
 
 // end

@@ -27,7 +27,10 @@
 
 class IfResampler {
 public:
-  // maximum input buffer size
+  // Chunk size of the r8brain resampler: the largest number of input samples
+  // given to it in one call. process() accepts any input length and splits
+  // longer input into chunks of at most this size; callers need not limit
+  // their block size.
   static constexpr int max_input_length = 65536;
   // r8brain: ReqTransBand 10% of output Nyquist (passband edge 172.8 kHz), 140
   // dB stop-band; 0.7 ms group delay vs 6.2 ms for the old CDSPResampler24
@@ -38,8 +41,9 @@ public:
   // input_rate : input sampling rate.
   // output_rate: output sampling rate.
   IfResampler(const double input_rate, const double output_rate);
-  // Process IQ samples.
-  // converting input_rate to output_rate.
+  // Process IQ samples,
+  // converting input_rate to output_rate. The input may have any length.
+  // samples_out is replaced by the output for the whole input.
   void process(const IQSampleVector &samples_in, IQSampleVector &samples_out);
 
 private:

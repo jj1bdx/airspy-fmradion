@@ -29,6 +29,7 @@
 
 #include "AirspySource.h"
 #include "ConfigParser.h"
+#include "StderrLog.h"
 #include "Utility.h"
 
 // #define DEBUG_AIRSPYSOURCE 1
@@ -435,7 +436,14 @@ bool AirspySource::start(DataBuffer<IQSample> *buf,
     // --realtime: libairspy delivers 65536 complex samples per callback
     // (262144-byte transfers, 16-bit I/Q, no packing).
     make_producer("Airspy", m_sampleRate > 0 ? 65536.0 / m_sampleRate : 0.0);
-    m_thread = std::make_unique<std::thread>(run, m_dev, stop_flag);
+    try {
+      m_thread = std::make_unique<std::thread>(run, m_dev, stop_flag);
+    } catch (const std::exception &e) {
+      m_running = false;
+      m_error = fmt::format("AirspySource: cannot start the source thread: {}",
+                            e.what());
+      return false;
+    }
     return true;
   } else {
     fmt::println(stderr, "AirspySource::start: error");
@@ -487,15 +495,15 @@ void AirspySource::run(airspy_device *dev, std::atomic_bool *stop_flag) {
     rc = (airspy_error)airspy_stop_rx(dev);
 
     if (rc != AIRSPY_SUCCESS) {
-      fmt::println(stderr, "AirspySource::run: Cannot stop Airspy Rx: {}: {}",
-                   fmt::underlying(rc), airspy_error_name(rc));
+      StderrLog::println("AirspySource::run: Cannot stop Airspy Rx: {}: {}",
+                         fmt::underlying(rc), airspy_error_name(rc));
     }
     if (lost && self) {
       self->fail_from_thread("Airspy: the device stopped streaming");
     }
   } else {
-    fmt::println(stderr, "AirspySource::run: Cannot start Airspy Rx: {}: {}",
-                 fmt::underlying(rc), airspy_error_name(rc));
+    StderrLog::println("AirspySource::run: Cannot start Airspy Rx: {}: {}",
+                       fmt::underlying(rc), airspy_error_name(rc));
     if (self) {
       self->fail_from_thread(fmt::format("Airspy: cannot start Rx: {}: {}",
                                          fmt::underlying(rc),
@@ -531,11 +539,22 @@ bool AirspySource::stop() {
 }
 
 int AirspySource::rx_callback(airspy_transfer_t *transfer) {
-  // interleaved I/Q samples
-  const std::size_t len = static_cast<std::size_t>(transfer->sample_count) * 2;
-
   AirspySource *self = m_this.load();
-  if (self) {
+  // The library reports the number of complex samples as an int. Do not trust
+  // it: a negative value would become a huge size_t, and a huge value would
+  // make the callback allocate without bound. A transfer of no samples is
+  // ignored.
+  const int sample_count = transfer->sample_count;
+  if (sample_count < 0 || sample_count > max_transfer_samples) {
+    if (self) {
+      self->fail_from_thread(fmt::format(
+          "Airspy: invalid sample count {} in a transfer", sample_count));
+    }
+    return 0;
+  }
+  // interleaved I/Q samples
+  const std::size_t len = static_cast<std::size_t>(sample_count) * 2;
+  if (self && len > 0) {
     if (self->m_producer) {
       self->m_producer->on_callback();
     }

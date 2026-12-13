@@ -77,6 +77,10 @@ private:
   static int rx_callback(airspy_transfer_t *transfer);
   static void run(airspy_device *dev, std::atomic_bool *stop_flag);
 
+  /// Largest sample_count accepted in a transfer callback (complex
+  /// samples); the libraries deliver a few tens of thousands.
+  static constexpr int max_transfer_samples = 1 << 20;
+
   struct airspy_device *m_dev;
   uint32_t m_sampleRate;
   uint32_t m_frequency;

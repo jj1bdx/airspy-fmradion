@@ -41,8 +41,9 @@ public:
   IfSimpleAgc(const float initial_gain, const float max_gain, const float rate);
 
   // Construct IF AGC with a hang and a separate release rate:
-  // - after any sample that lowers the gain (|y|^2 > 1), the gain is not
-  //   raised for hang_samples samples;
+  // - after any sample with |y|^2 > 1 (the sample need not be a key-down
+  //   sample; a noise peak counts too), the gain is not raised for
+  //   hang_samples samples;
   // - after that, the gain rises at release_rate, or at rate while |y|^2 is
   //   below fast_floor (so that the gain reaches a weak signal quickly at
   //   startup and after a strong burst).
@@ -59,6 +60,14 @@ public:
   // sample) made the FM multipath filter output worse after single-sample
   // impulses; see doc/AGC_STEP_TEST_RESULTS_20261121.md.
   static constexpr float min_ratio = 0.5f;
+
+  // Upper limit of the power after gain. A sample above it (or non-finite) is
+  // replaced by zero and lowers the gain. Legitimate signals stay far below:
+  // the largest max_gain in use is 1e6 (AM family), and a full-scale input has
+  // |x|^2 <= 2, so the power after gain is at most 2e12 (2e10 for FM and NBFM,
+  // max_gain 1e5). 1e14 leaves a margin of 50 above that, and a margin of
+  // 1e24 below the float overflow.
+  static constexpr float max_output_power = 1.0e14f;
 
   // Lower limit of the gain. Keeps the gain out of the denormal range after
   // a long overload, so that the AGC recovers when the input returns to

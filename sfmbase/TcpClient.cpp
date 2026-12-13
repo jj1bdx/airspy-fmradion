@@ -66,14 +66,22 @@ std::string format_address(const sockaddr *addr, socklen_t addrlen) {
 }
 
 // Wait for a non-blocking connect() on fd to finish within timeout. Returns
-// true on success; otherwise sets err to an errno value. No cancellation.
-bool wait_connect(int fd, std::chrono::milliseconds timeout, int &err) {
+// true on success; otherwise sets err to an errno value (ECANCELED when
+// *cancel became true, checked at least every 100 ms; cancel may be nullptr).
+bool wait_connect(int fd, std::chrono::milliseconds timeout,
+                  const std::atomic_bool *cancel, int &err) {
+  constexpr std::chrono::milliseconds cancel_slice{100};
   const auto deadline = Clock::now() + timeout;
   for (;;) {
+    if (cancel != nullptr && cancel->load()) {
+      err = ECANCELED;
+      return false;
+    }
     const auto remaining =
         std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
     const int wait_ms = static_cast<int>(
-        std::max<std::chrono::milliseconds::rep>(0, remaining.count()));
+        std::clamp(remaining, std::chrono::milliseconds(0), cancel_slice)
+            .count());
     pollfd pfd{fd, POLLOUT, 0};
     const int r = ::poll(&pfd, 1, wait_ms);
     if (r < 0) {
@@ -140,10 +148,12 @@ TcpClient::TcpClient() : m_rxbuf(rx_buffer_size) {}
 TcpClient::~TcpClient() { close(); }
 
 bool TcpClient::connect(const std::string &host, const std::string &port,
-                        std::chrono::milliseconds timeout, std::string &error) {
+                        std::chrono::milliseconds timeout, std::string &error,
+                        const std::atomic_bool *cancel) {
   close();
   m_shutdown.store(false);
   m_peer.clear();
+  set_error(std::string());
 
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
@@ -178,7 +188,7 @@ bool TcpClient::connect(const std::string &host, const std::string &port,
         // A non-blocking connect() interrupted by a signal continues
         // asynchronously, as with EINPROGRESS.
         if (errno == EINPROGRESS || errno == EINTR) {
-          wait_connect(fd, timeout, err);
+          wait_connect(fd, timeout, cancel, err);
         } else {
           err = errno;
         }
@@ -190,6 +200,10 @@ bool TcpClient::connect(const std::string &host, const std::string &port,
         return true;
       }
       ::close(fd);
+    }
+    if (err == ECANCELED) {
+      error = fmt::format("connecting to {}:{} was cancelled", host, port);
+      return false;
     }
     if (!failures.empty()) {
       failures += "; ";
@@ -311,7 +325,13 @@ TcpClient::Result TcpClient::read_exact(void *dst, std::size_t len,
       continue;
     }
     if (r == 0) {
-      return m_shutdown.load() ? Result::Cancelled : Result::Closed;
+      if (m_shutdown.load()) {
+        return Result::Cancelled;
+      }
+      // An orderly close has no system error; drop an older message so that
+      // the caller does not report it with this result.
+      set_error(std::string());
+      return Result::Closed;
     }
     const int err = errno;
     if (err == EINTR) {
@@ -351,6 +371,21 @@ TcpClient::Result TcpClient::read_exact(void *dst, std::size_t len,
 TcpClient::Result TcpClient::write_all(const void *src, std::size_t len,
                                        std::chrono::milliseconds timeout) {
   std::lock_guard<std::mutex> lock(m_write_mutex);
+  return write_locked(src, len, timeout);
+}
+
+TcpClient::Result TcpClient::try_write_all(const void *src, std::size_t len,
+                                           std::chrono::milliseconds timeout) {
+  std::unique_lock<std::mutex> lock(m_write_mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return Result::Timeout;
+  }
+  return write_locked(src, len, timeout);
+}
+
+// The write loop; the caller holds m_write_mutex.
+TcpClient::Result TcpClient::write_locked(const void *src, std::size_t len,
+                                          std::chrono::milliseconds timeout) {
   const auto *in = static_cast<const std::uint8_t *>(src);
   while (len > 0) {
     if (m_shutdown.load()) {

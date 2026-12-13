@@ -39,31 +39,40 @@ AudioResampler::AudioResampler(const double input_rate,
 void AudioResampler::process(const SampleVector &samples_in,
                              SampleVector &samples_out) {
   const size_t input_size = samples_in.size();
+  size_t output_total = 0;
+  size_t input_pos = 0;
 
-  assert(input_size <= max_input_length);
+  // r8brain accepts at most max_input_length samples per call.
+  // Process longer input in chunks; the resampler keeps its state between
+  // calls, so the concatenated output is the same as for one long call.
+  // An empty input still makes one call, as before.
+  do {
+    const size_t chunk_size = std::min<size_t>(
+        input_size - input_pos, static_cast<size_t>(max_input_length));
 
-  // r8brain CDSPResampler processes double buffers only;
-  // convert the float input samples to double first.
-  DoubleVector input_double;
-  input_double.resize(input_size);
-  std::copy_n(samples_in.data(), input_size, input_double.data());
+    // r8brain CDSPResampler processes double buffers only;
+    // convert the float input samples to double first.
+    // m_input_double is a member so that its capacity is reused.
+    m_input_double.resize(chunk_size);
+    std::copy_n(samples_in.data() + input_pos, chunk_size,
+                m_input_double.data());
 
-  size_t output_length;
-  double *output0;
+    double *output0 = nullptr;
+    const size_t output_length =
+        m_cdspr->process(m_input_double.data(), chunk_size, output0);
 
-  output_length = m_cdspr->process(input_double.data(), input_size, output0);
-
-  // Copy CDSPReampler internal buffer to given system buffer
-  // with type conversion.
-
-  // Resize first to ensure the output data fits in samples_out
-  samples_out.resize(output_length);
-  for (size_t i = 0; i < output_length; i++) {
-    samples_out[i] = static_cast<Sample>(output0[i]);
-  }
+    // Copy CDSPReampler internal buffer to given system buffer
+    // with type conversion, appending to the output of earlier chunks.
+    samples_out.resize(output_total + output_length);
+    for (size_t i = 0; i < output_length; i++) {
+      samples_out[output_total + i] = static_cast<Sample>(output0[i]);
+    }
+    output_total += output_length;
+    input_pos += chunk_size;
+  } while (input_pos < input_size);
 #ifdef DEBUG_AUDIORESAMPLER
   fmt::println(stderr, "AudioResampler: input_size = {}, output_length = {}",
-               input_size, output_length);
+               input_size, output_total);
 #endif // DEBUG_AUDIORESAMPLER
 }
 

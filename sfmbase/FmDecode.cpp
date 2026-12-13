@@ -32,9 +32,10 @@ FmDecoder::FmDecoder(bool fmfilter_enable, const IQSampleCoeff &fmfilter_coeff,
       m_pilot_shift(pilot_shift),
       m_enable_multipath_filter((multipath_stages > 0)),
       // Wait first 20 blocks to enable the multipath filter
-      m_wait_multipath_blocks(20), m_multipath_stages(multipath_stages),
-      m_stereo_enabled(stereo), m_stereo_detected(false), m_baseband_mean(0),
-      m_baseband_level(0), m_if_rms(0.0)
+      m_wait_multipath_blocks(20), m_multipath_rearmed(false),
+      m_multipath_stages(multipath_stages), m_stereo_enabled(stereo),
+      m_stereo_detected(false), m_baseband_mean(0), m_baseband_level(0),
+      m_if_rms(0.0)
 
       // Construct FM narrow filter
       ,
@@ -76,7 +77,8 @@ FmDecoder::FmDecoder(bool fmfilter_enable, const IQSampleCoeff &fmfilter_coeff,
       m_ifagc(1.0, 100000.0, 0.0001)
 
       // Construct multipath filter
-      // for 384kHz IF: 288 -> 750 microseconds (288/384000 * 1000000)
+      // for 384kHz IF: 288 stages have 288 * 4 + 1 = 1153 taps, spanning
+      // 288 * 4 / 384000 = 3.0 milliseconds (each stage adds 4 taps, 10.4 us)
       ,
       m_multipathfilter(m_enable_multipath_filter ? m_multipath_stages : 1)
 
@@ -108,7 +110,24 @@ void FmDecoder::process(const IQSampleVector &samples_in, SampleVector &audio) {
   m_ifagc.process(*if_filtered, m_samples_in_after_agc);
 
   if (m_wait_multipath_blocks > 0) {
-    m_wait_multipath_blocks--;
+    // At startup, count every block. After a reset on divergence, count only
+    // the blocks whose power after the IF AGC is near the target level 1.0:
+    // the IF AGC needs 0.1 to 0.4 s to recover from a strong burst, and the
+    // filter must not adapt to the signal level in the meantime.
+    if (!m_multipath_rearmed) {
+      m_wait_multipath_blocks--;
+    } else {
+      const float rms = Utility::rms_level_sample(m_samples_in_after_agc);
+      const float power = rms * rms;
+      if (power >= rearm_power_min && power <= rearm_power_max) {
+        m_wait_multipath_blocks--;
+      } else {
+        m_wait_multipath_blocks = rearm_blocks;
+      }
+      if (m_wait_multipath_blocks == 0) {
+        m_multipath_rearmed = false;
+      }
+    }
     // No multipath filter applied; swap to keep both buffers' allocations.
     std::swap(m_samples_in_multipathfiltered, m_samples_in_after_agc);
   } else {
@@ -117,12 +136,24 @@ void FmDecoder::process(const IQSampleVector &samples_in, SampleVector &audio) {
       bool done_ok = m_multipathfilter.process(m_samples_in_after_agc,
                                                m_samples_in_multipathfiltered);
       // Check if the error evaluation becomes invalid/infinite.
+      if (done_ok && m_multipathfilter.is_adaptation_stalled()) {
+        // The level has been out of the adaptation band for a while. Keep the
+        // coefficients, which were adapted before the level left the band, but
+        // clear the delay line and bypass the filter until the level after the
+        // IF AGC is near 1 again.
+        m_multipathfilter.reset_state();
+        m_multipath_rearmed = true;
+        m_wait_multipath_blocks = rearm_blocks;
+      }
       if (!done_ok) {
         // Reset the filter coefficients and the delay line; the non-finite
         // sample that triggered the reset is in the delay line and would keep
         // the output non-finite.
         m_multipathfilter.initialize_coefficients();
         m_multipathfilter.reset_state();
+        // Bypass the filter until the level after the IF AGC is near 1 again.
+        m_multipath_rearmed = true;
+        m_wait_multipath_blocks = rearm_blocks;
         // Discard the invalid filter output, and
         // use the no-filter input after resetting the filter.
         std::swap(m_samples_in_multipathfiltered, m_samples_in_after_agc);
@@ -229,8 +260,11 @@ inline void FmDecoder::demod_stereo(const SampleVector &samples_baseband,
   // Multiply the baseband signal with the double-frequency pilot,
   // and multiply by 2.00 to get the full amplitude.
 
-  const unsigned int n = samples_baseband.size();
-  assert(n == samples_rawstereo.size());
+  // The sizes are equal by construction (the PLL output has the size of its
+  // input); use the smaller one anyway so that a mismatch in a build without
+  // assert() cannot read or write beyond a vector.
+  const unsigned int n =
+      std::min(samples_baseband.size(), samples_rawstereo.size());
 
   // libvolk equivalent function of the following loop:
   // for (unsigned int i = 0; i < n; i++) {
@@ -258,8 +292,9 @@ inline void FmDecoder::mono_to_left_right(const SampleVector &samples_mono,
 inline void FmDecoder::stereo_to_left_right(const SampleVector &samples_mono,
                                             const SampleVector &samples_stereo,
                                             SampleVector &audio) const {
-  const size_t n = samples_mono.size();
-  assert(n == samples_stereo.size());
+  // The sizes are equal by construction (both come from resamplers fed with
+  // equal block sizes); use the smaller one anyway, as in demod_stereo().
+  const size_t n = std::min(samples_mono.size(), samples_stereo.size());
 
   audio.resize(2 * n);
   for (size_t i = 0; i < n; i++) {

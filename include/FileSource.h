@@ -119,6 +119,10 @@ private:
   static std::atomic<FileSource *> m_this;
 
   std::unique_ptr<std::thread> m_thread;
+  // Set by stop(); run() returns at the next block.
+  std::atomic_bool m_stop_request{false};
+  // Frames read so far; written by the source thread, read after the join.
+  std::uint64_t m_frames_read = 0;
 };
 
 #endif // INCLUDE_FILESOURCE_H

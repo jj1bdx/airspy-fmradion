@@ -46,6 +46,13 @@ public:
   static constexpr double deemphasis_time_eu = 50; // Europe and Japan
   static constexpr double deemphasis_time_na = 75; // USA/Canada
 
+  // After a multipath filter reset, the filter stays bypassed until this many
+  // consecutive blocks have the mean power after the IF AGC within
+  // [rearm_power_min, rearm_power_max] (the IF AGC target is 1.0).
+  static constexpr unsigned int rearm_blocks = 20;
+  static constexpr float rearm_power_min = 0.5f;
+  static constexpr float rearm_power_max = 2.0f;
+
   // Construct FM decoder. fmfilter_enable/coeff: IQ filter frontend; stereo:
   // decode stereo; deemphasis: time constant in us (50 = broadcast, 0 = off);
   // pilot_shift: cos(2*x) instead of sin(2*x) pilot (multipath detection);
@@ -113,7 +120,11 @@ private:
   const IQSampleCoeff &m_fmfilter_coeff;
   const bool m_pilot_shift;
   const bool m_enable_multipath_filter;
+  // Number of blocks to wait before the multipath filter is (re)enabled.
   unsigned int m_wait_multipath_blocks;
+  // True after a reset on divergence: the wait counts only the blocks with
+  // the level near the IF AGC target.
+  bool m_multipath_rearmed;
   const unsigned int m_multipath_stages;
   const bool m_stereo_enabled;
   bool m_stereo_detected;
@@ -126,7 +137,6 @@ private:
   IQSampleVector m_samples_in_multipathfiltered;
   IQSampleDecodedVector m_buf_decoded;
   SampleVector m_buf_baseband;
-  SampleVector m_buf_baseband_raw;
   SampleVector m_buf_mono_firstout;
   SampleVector m_buf_mono;
   SampleVector m_buf_rawstereo;

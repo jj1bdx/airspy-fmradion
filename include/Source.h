@@ -32,7 +32,7 @@
 
 class Source {
 public:
-  Source() : m_confFreq(0), m_buf(nullptr), m_stop_flag(nullptr) {}
+  Source() = default;
   virtual ~Source() {}
 
   /// Configure device and prepare for streaming.
@@ -61,6 +61,13 @@ public:
   /// it was never set. 0.0 means that the caller expresses no preference.
   double get_target_rate() const { return m_target_rate; }
 
+  /// Give the source a flag that main() sets on the first termination
+  /// signal. Call it once, before configure(). A source whose configure()
+  /// can wait for a long time (SpyServer: connect and handshake) checks it
+  /// and gives up early; the other sources ignore it. The flag must outlive
+  /// the source.
+  void set_cancel_flag(const std::atomic_bool *flag) { m_cancel_flag = flag; }
+
   /// Print current parameters specific to device type
   virtual void print_specific_parms() const = 0;
 
@@ -73,7 +80,10 @@ public:
   virtual bool stop() = 0;
 
   /// Return true if the device is OK, return false if there is an error.
-  /// A source whose thread can fail must also check thread_failed().
+  /// A source whose thread can fail records the failure with
+  /// fail_from_thread(). The message is moved into m_error by stop() (see
+  /// collect_thread_error()), so error() returns it after stop(); a source
+  /// may also check thread_failed().
   virtual operator bool() const = 0;
 
   /// Return name of the opened device.
@@ -154,10 +164,11 @@ protected:
 
   std::string m_devname;
   std::string m_error; // written by the main thread only
-  uint32_t m_confFreq;
+  uint32_t m_confFreq = 0;
   double m_target_rate = 0.0;
-  DataBuffer<IQSample> *m_buf;
-  std::atomic_bool *m_stop_flag;
+  DataBuffer<IQSample> *m_buf = nullptr;
+  std::atomic_bool *m_stop_flag = nullptr;
+  const std::atomic_bool *m_cancel_flag = nullptr; // see set_cancel_flag()
   std::atomic<std::uint64_t> m_dropped_samples{0};
   std::string m_thread_error;
   std::atomic_flag m_thread_error_claimed; // clear at construction (C++20)

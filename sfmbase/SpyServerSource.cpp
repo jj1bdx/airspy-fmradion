@@ -25,6 +25,7 @@
 #include <fmt/format.h>
 
 #include "ConfigParser.h"
+#include "StderrLog.h"
 #include "Utility.h"
 
 namespace {
@@ -281,7 +282,7 @@ bool SpyServerSource::configure(const std::string &configuration) {
   m_timeout = s.timeout;
 
   std::string error;
-  if (!m_tcp.connect(s.host, s.port, s.timeout, error)) {
+  if (!m_tcp.connect(s.host, s.port, s.timeout, error, m_cancel_flag)) {
     m_error = "SpyServer: " + error;
     return false;
   }
@@ -401,7 +402,8 @@ bool SpyServerSource::handshake(std::chrono::milliseconds timeout) {
     if (Clock::now() >= deadline) {
       return TcpClient::Result::Timeout;
     }
-    return m_tcp.read_exact(dst, len, time_left(deadline), deadline, nullptr);
+    return m_tcp.read_exact(dst, len, time_left(deadline), deadline,
+                            m_cancel_flag);
   };
 
   bool have_info = false;
@@ -462,6 +464,11 @@ bool SpyServerSource::handshake(std::chrono::milliseconds timeout) {
     return true;
   }
 
+  if (r == TcpClient::Result::Cancelled) {
+    m_error = fmt::format("SpyServer: the handshake with {} was cancelled",
+                          m_tcp.peer());
+    return false;
+  }
   const char *missing = !have_info && !have_sync ? "DEVICE_INFO and CLIENT_SYNC"
                         : !have_info             ? "DEVICE_INFO"
                                                  : "CLIENT_SYNC";
@@ -820,16 +827,21 @@ bool SpyServerSource::start(DataBuffer<IQSample> *buf,
     }
     return false;
   }
-  m_thread = std::make_unique<std::thread>(&SpyServerSource::run, this);
+  try {
+    m_thread = std::make_unique<std::thread>(&SpyServerSource::run, this);
+  } catch (const std::exception &e) {
+    m_error =
+        fmt::format("SpyServer: cannot start the receive thread: {}", e.what());
+    if (m_producer) {
+      m_producer->mark_ready();
+    }
+    return false;
+  }
   return true;
 }
 
 void SpyServerSource::fail(const std::string &message) {
-  std::lock_guard<std::mutex> lock(m_state_mutex);
-  if (m_thread_error.empty()) {
-    m_thread_error = message;
-  }
-  m_failed.store(true);
+  fail_from_thread(message);
 }
 
 void SpyServerSource::run() {
@@ -848,6 +860,8 @@ void SpyServerSource::run() {
     receive_loop(prev);
   } catch (const std::exception &e) {
     fail(std::string("SpyServer: receive thread: ") + e.what());
+  } catch (...) {
+    fail("SpyServer: receive thread: unknown exception");
   }
 
   // Wake a consumer blocked in DataBuffer::pull(), so that the main loop
@@ -881,8 +895,13 @@ void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
   std::uint8_t header[spyserver::message_header_size];
 
   for (;;) {
-    TcpClient::Result r =
-        m_tcp.read_exact(header, sizeof(header), m_timeout, m_stop_flag);
+    // One message (header and body) must arrive within m_timeout of this
+    // point. The idle timeout alone restarts with every received byte, so a
+    // server that sends a message one byte at a time would keep the read
+    // alive without end.
+    const TcpClient::Deadline message_deadline = Clock::now() + m_timeout;
+    TcpClient::Result r = m_tcp.read_exact(header, sizeof(header), m_timeout,
+                                           message_deadline, m_stop_flag);
     spyserver::MessageHeader h;
     if (r == TcpClient::Result::Ok) {
       h = spyserver::parse_header(header);
@@ -896,7 +915,7 @@ void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
       m_body.resize(h.body_size);
       if (h.body_size > 0) {
         r = m_tcp.read_exact(m_body.data(), m_body.size(), m_timeout,
-                             m_stop_flag);
+                             message_deadline, m_stop_flag);
       }
     }
 
@@ -948,7 +967,7 @@ void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
       }
       handle_client_sync(sync, prev);
       prev = sync;
-      if (m_failed.load()) {
+      if (thread_failed()) {
         break;
       }
     }
@@ -983,21 +1002,43 @@ bool SpyServerSource::handle_iq(const spyserver::MessageHeader &h) {
   const std::size_t sample_size = spyserver::iq_sample_size(type);
   const std::size_t count = m_body.size() / sample_size;
   m_iq_messages.fetch_add(1, std::memory_order_relaxed);
+  const auto arrival = Clock::now();
+  if (!m_have_first_iq) {
+    m_have_first_iq = true;
+    m_first_iq = arrival;
+  }
 
   // Sequence numbers count IQ messages; a gap means lost messages. The
-  // difference is taken modulo 2^32. A value above max_sequence_gap is a
-  // reorder or a server restart, treated as a resynchronization and not
-  // counted, so that it does not add an absurd number of dropped samples.
+  // difference is taken modulo 2^32. The server chooses the numbers, so a
+  // gap counts as loss only if it is plausible: at most max_sequence_gap
+  // messages, and the samples they would carry (estimated with the size of
+  // this message, or of the last non-empty one) must fit in what the server
+  // could have sent since the first IQ message, plus one second. Anything else
+  // is a reorder, a server restart or a hostile value, treated as a
+  // resynchronization and not counted, so that it cannot add an absurd number
+  // of dropped samples.
   constexpr std::uint32_t max_sequence_gap = 1000000;
   std::uint32_t lost_now = 0;
+  if (count > 0) {
+    m_last_count = count;
+  }
   if (m_have_seq) {
     const std::uint32_t delta = h.sequence_number - m_expected_seq;
-    if (delta != 0 && delta <= max_sequence_gap) {
+    const double budget =
+        (std::chrono::duration<double>(arrival - m_first_iq).count() + 1.0) *
+            static_cast<double>(m_sample_rate) -
+        static_cast<double>(m_lost_samples_estimate);
+    const double estimate =
+        static_cast<double>(delta) * static_cast<double>(m_last_count);
+    if (delta != 0 && delta <= max_sequence_gap && m_last_count > 0 &&
+        estimate <= budget) {
+      m_lost_samples_estimate += static_cast<std::uint64_t>(estimate);
       lost_now = delta;
       m_lost_messages.fetch_add(delta, std::memory_order_relaxed);
       m_gap_events.fetch_add(1, std::memory_order_relaxed);
       // An estimate: messages are assumed to be of equal size.
-      m_dropped_samples.fetch_add(static_cast<std::uint64_t>(delta) * count,
+      m_dropped_samples.fetch_add(static_cast<std::uint64_t>(delta) *
+                                      m_last_count,
                                   std::memory_order_relaxed);
       if (!m_in_gap_episode) {
         print_line(fmt::format(
@@ -1029,9 +1070,12 @@ bool SpyServerSource::handle_iq(const spyserver::MessageHeader &h) {
   // reply, so this detects a decimation the server did not apply. Lost
   // messages count as received, so that a lossy link does not look slow.
   // A stall shorter than the idle timeout can still give a low reading.
-  if (!m_rate_checked) {
-    const auto now = Clock::now();
-    if (m_iq_messages.load(std::memory_order_relaxed) == 1) {
+  // An empty message carries no samples and is skipped (it would only
+  // start the clock or give a reading of 0 Hz).
+  if (!m_rate_checked && count > 0) {
+    const auto now = arrival;
+    if (!m_rate_started) {
+      m_rate_started = true;
       m_rate_start = now;
       m_rate_samples = 0;
     } else {
@@ -1256,7 +1300,29 @@ void SpyServerSource::warn_dc_spike(const spyserver::ClientSync &sync) const {
 }
 
 void SpyServerSource::print_line(const std::string &text) const {
-  fmt::println(stderr, "{}{}", m_status_line ? "\n" : "", text);
+  // Called from the receive thread only. A server controls how often most of
+  // these messages occur (CLIENT_SYNC changes, sequence gaps), so at most
+  // max_lines_per_second lines are printed per second; the others are
+  // counted and reported by the first line of the next second, or by stop().
+  constexpr unsigned max_lines_per_second = 5;
+  const auto now = Clock::now();
+  if (m_print_window_start == Clock::time_point{} ||
+      now - m_print_window_start >= std::chrono::seconds(1)) {
+    m_print_window_start = now;
+    m_print_in_window = 0;
+    if (m_print_suppressed > 0) {
+      StderrLog::println("{}SpyServer: {} messages suppressed",
+                         m_status_line ? "\n" : "", m_print_suppressed);
+      m_print_suppressed = 0;
+      ++m_print_in_window;
+    }
+  }
+  if (m_print_in_window >= max_lines_per_second) {
+    ++m_print_suppressed;
+    return;
+  }
+  ++m_print_in_window;
+  StderrLog::println("{}{}", m_status_line ? "\n" : "", text);
 }
 
 bool SpyServerSource::stop() {
@@ -1271,18 +1337,20 @@ bool SpyServerSource::stop() {
   }
   // Best effort, and before shutdown(): after it, nothing more is sent.
   const auto command = spyserver::encode_setting(Setting::StreamingEnabled, 0);
-  (void)m_tcp.write_all(command.data(), command.size(),
-                        std::chrono::milliseconds(100));
+  // try_write_all(): the receive thread may be inside a write (IQ_FREQUENCY
+  // resend) for up to a second; do not wait for it, as shutdown() ends it.
+  (void)m_tcp.try_write_all(command.data(), command.size(),
+                            std::chrono::milliseconds(100));
   m_tcp.shutdown(); // wakes the receive thread
   m_thread->join();
   m_thread.reset();
   m_tcp.close();
 
-  {
-    std::lock_guard<std::mutex> lock(m_state_mutex);
-    if (m_error.empty() && !m_thread_error.empty()) {
-      m_error = m_thread_error;
-    }
+  collect_thread_error();
+  if (m_print_suppressed > 0) {
+    fmt::println(stderr, "SpyServer: {} messages suppressed",
+                 m_print_suppressed);
+    m_print_suppressed = 0;
   }
   const std::uint64_t gaps = m_gap_events.load();
   const std::uint64_t nonfinite = m_nonfinite_samples.load();

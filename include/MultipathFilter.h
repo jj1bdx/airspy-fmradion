@@ -63,6 +63,17 @@ public:
   // before isfinite(). See doc/MULTIPATH_FILTER_DESIGN_20260724.md §16.2.
   static constexpr float divergence_limit = 10.0f;
 
+  // Coefficient adaptation runs only while the window power per tap (the mean
+  // of |x|^2 over the window; 1.0 with the IF AGC at its target) is within
+  // [adapt_power_min, adapt_power_max]: -10 dB to +10 dB. Outside it, the
+  // coefficients are frozen.
+  static constexpr double adapt_power_min = 0.1;
+  static constexpr double adapt_power_max = 10.0;
+
+  // The adaptation is stalled when this many consecutive coefficient updates
+  // (one per 4 samples: 1000 updates = 10.4 ms at 384 kHz) were skipped.
+  static constexpr unsigned int stall_updates = 1000;
+
   // Construct multipath filter.
   // Note: the reference level is fixed to 1.0.
   // stages :: number of filter stages
@@ -80,6 +91,12 @@ public:
   // (or empty input), false if the output or error left divergence_limit
   // (including NaN and inf).
   bool process(const IQSampleVector &samples_in, IQSampleVector &samples_out);
+
+  // True if the coefficient updates have been skipped for stall_updates
+  // consecutive updates, that is, the level has been out of the adaptation
+  // band for a while (a strong burst, or a long deep fade). The caller should
+  // bypass the filter until the level is back. reset_state() clears it.
+  bool is_adaptation_stalled() const { return m_gated_run >= stall_updates; }
 
   // Obtain the latest error value.
   double get_error() const { return m_error; }
@@ -118,6 +135,8 @@ private:
   // Running sum of |m_state[i]|^2 over the window, maintained incrementally.
   double m_state_power;
   unsigned int m_resync_cnt;
+  // Number of consecutive coefficient updates skipped by the power gate.
+  unsigned int m_gated_run;
   double m_error;
 };
 

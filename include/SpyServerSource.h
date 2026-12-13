@@ -38,11 +38,12 @@
 ///
 /// configure() connects, performs the handshake, validates the request
 /// against the server's limits, and sends every setting except
-/// STREAMING_ENABLED. start() enables streaming and starts a receive
-/// thread, which converts the IQ messages and pushes blocks of a fixed
-/// length to the DataBuffer. The thread ends when the server closes the
-/// connection or stalls, on a protocol error, when the stop flag is set, or
-/// on stop(); it then marks the end of the buffer.
+/// STREAMING_ENABLED. The connect and the handshake end early when the
+/// flag given with set_cancel_flag() becomes true. start() enables streaming
+/// and starts a receive thread, which converts the IQ messages and pushes
+/// blocks of a fixed length to the DataBuffer. The thread ends when the server
+/// closes the connection or stalls, on a protocol error, when the stop flag is
+/// set, or on stop(); it then marks the end of the buffer.
 class SpyServerSource : public Source {
 public:
   /// Performs no network access; there is one device, index 0.
@@ -220,12 +221,11 @@ private:
   std::uint32_t m_skipped_stage = 0;
 
   // Receive thread state. m_state_mutex guards m_sync (written by the
-  // thread during streaming) and m_thread_error from start() on.
+  // thread during streaming) from start() on. Failures of the thread go
+  // through Source::fail_from_thread().
   mutable std::mutex m_state_mutex;
   std::unique_ptr<std::thread> m_thread;
-  std::atomic_bool m_failed{false};
   std::atomic_bool m_stopping{false};
-  std::string m_thread_error;
   // Used only by the receive thread.
   std::vector<std::uint8_t> m_body;
   IQSampleVector m_pending;    // reblocking accumulator
@@ -240,6 +240,18 @@ private:
   std::uint64_t m_rate_samples = 0;
   std::chrono::steady_clock::time_point m_rate_start{};
   bool m_rate_checked = false;
+  bool m_rate_started = false; // the first non-empty IQ message has arrived
+  // Sequence gap check: time of the first IQ message, the size of the last
+  // non-empty message, and the samples counted as lost so far.
+  bool m_have_first_iq = false;
+  std::chrono::steady_clock::time_point m_first_iq{};
+  std::size_t m_last_count = 0;
+  std::uint64_t m_lost_samples_estimate = 0;
+  // Rate limit of print_line(); receive thread only (stop() reads
+  // m_print_suppressed after the join).
+  mutable std::chrono::steady_clock::time_point m_print_window_start{};
+  mutable unsigned m_print_in_window = 0;
+  mutable std::uint64_t m_print_suppressed = 0;
   // Statistics, written by the thread and printed by stop().
   std::atomic<std::uint64_t> m_iq_messages{0};
   std::atomic<std::uint64_t> m_gap_events{0};

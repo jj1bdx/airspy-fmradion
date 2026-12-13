@@ -66,8 +66,10 @@ void IfSimpleAgc::process(const IQSampleVector &samples_in,
     }
     IQSample x2 = x * m_current_gain;
     float power = std::norm(x2);
-    if (!std::isfinite(power)) {
-      // The gain overflowed a finite input: output zero and attack.
+    if (!(power <= max_output_power)) {
+      // The power after gain is not finite or is above max_output_power (the
+      // gain overflowed a finite input, or the input itself is far above full
+      // scale): output zero and attack.
       x2 = IQSample(0.0f, 0.0f);
       power = std::numeric_limits<float>::max();
     }
@@ -84,9 +86,10 @@ void IfSimpleAgc::process(const IQSampleVector &samples_in,
     if (z < min_ratio) {
       z = min_ratio;
     }
-    // Hang: hold the gain for m_hang_samples samples after the last sample
-    // that lowered it, so that short key-up gaps of a CW signal keep the
-    // key-down gain and the noise does not rise in them.
+    // Hang: hold the gain from rising for m_hang_samples samples after the
+    // last sample with a power above 1 (any such sample, including a noise
+    // peak, restarts the hang). In a CW signal this keeps the key-down gain
+    // through the short key-up gaps, so the noise does not rise in them.
     if (m_hang_samples > 0) {
       if (power > 1.0f) {
         m_hang_count = m_hang_samples;

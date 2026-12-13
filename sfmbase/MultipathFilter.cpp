@@ -77,7 +77,7 @@ MultipathFilter::MultipathFilter(unsigned int stages)
       // The state ring buffer holds each sample twice (see the header).
       ,
       m_coeff(m_filter_order), m_state(m_filter_order * 2), m_window(nullptr),
-      m_state_pos(0), m_state_power(0), m_resync_cnt(0),
+      m_state_pos(0), m_state_power(0), m_resync_cnt(0), m_gated_run(0),
       // Initialize calculation error value.
       m_error(0) {
 
@@ -98,6 +98,7 @@ void MultipathFilter::reset_state() {
   m_window = m_state.data() + 1;
   m_state_power = 0;
   m_resync_cnt = 0;
+  m_gated_run = 0;
 }
 
 // Recompute the window power sum exactly.
@@ -161,6 +162,24 @@ inline void MultipathFilter::update_coeff(const IQSample result) {
     resync_state_power();
   }
   const double state_mag_sq_sum = std::max(0.0, m_state_power);
+
+  // Skip the adaptation while the window power per tap is outside the band
+  // around the IF AGC target level. After a strong burst the IF AGC needs
+  // 0.1 to 0.4 s to bring the level back to 1.0; adapting with
+  // error = 1 - |y|^2 of a signal far from the target moves the coefficients
+  // to a wrong solution, which then stays. The coefficients are frozen in the
+  // meantime.
+  const double power_per_tap =
+      state_mag_sq_sum / static_cast<double>(m_filter_order);
+  if (!(power_per_tap >= adapt_power_min && power_per_tap <= adapt_power_max)) {
+    // m_error is kept at its last value: this error is not used for the
+    // adaptation, and the divergence check must not see it.
+    if (m_gated_run < stall_updates) {
+      m_gated_run++;
+    }
+    return;
+  }
+  m_gated_run = 0;
 
   // Obtain the step size (dymanically computed)
   // Add offset to prevent division-by-zero error

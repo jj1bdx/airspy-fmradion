@@ -18,11 +18,14 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+#include <algorithm>
 #include <cassert>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fcntl.h>
 #include <fmt/format.h>
 #include <memory>
@@ -33,6 +36,7 @@
 #include "ConfigParser.h"
 #include "FileSource.h"
 #include "IfResampler.h"
+#include "StderrLog.h"
 #include "Utility.h"
 
 std::atomic<FileSource *> FileSource::m_this{nullptr};
@@ -62,6 +66,138 @@ bool has_wav_signature(int fd) {
          (std::memcmp(head, w64_guid, 16) == 0);
 }
 
+// Read exactly len bytes at offset off, which must lie within size bytes.
+bool read_at(int fd, std::uint64_t off, void *dst, std::size_t len,
+             std::uint64_t size) {
+  if (off > size || len > size - off) {
+    return false;
+  }
+  auto *p = static_cast<unsigned char *>(dst);
+  while (len > 0) {
+    const ssize_t n = ::pread(fd, p, len, static_cast<off_t>(off));
+    if (n <= 0) {
+      return false;
+    }
+    p += n;
+    off += static_cast<std::uint64_t>(n);
+    len -= static_cast<std::size_t>(n);
+  }
+  return true;
+}
+
+std::uint32_t get_u16(const unsigned char *p, bool big_endian) {
+  return big_endian ? (static_cast<std::uint32_t>(p[0]) << 8) | p[1]
+                    : (static_cast<std::uint32_t>(p[1]) << 8) | p[0];
+}
+
+std::uint64_t get_uint(const unsigned char *p, int bytes, bool big_endian) {
+  std::uint64_t v = 0;
+  for (int i = 0; i < bytes; ++i) {
+    const unsigned char b = p[big_endian ? i : bytes - 1 - i];
+    v = (v << 8) | b;
+  }
+  return v;
+}
+
+constexpr std::uint32_t wave_format_pcm = 0x0001;
+constexpr std::uint32_t wave_format_ieee_float = 0x0003;
+constexpr std::uint32_t wave_format_extensible = 0xFFFE;
+
+// Walk the chunks of the WAV file open on fd (the signature was already
+// checked) up to its fmt chunk, and return an empty string if the format tag
+// is PCM, IEEE float, or WAVE_FORMAT_EXTENSIBLE with a PCM or float
+// subformat. Otherwise return the reason for the rejection. Codecs such as
+// IMA ADPCM would make libsndfile set up a decoder; a file that needs one is
+// not I/Q data anyway. Every chunk size is checked against the file size.
+// A file whose fmt chunk cannot be reached by this walk is rejected too:
+// every valid file has it before the data chunk, and libsndfile is not
+// given a header that this check could not follow.
+std::string check_wav_format_tag(int fd, std::uint64_t size) {
+  unsigned char head[16];
+  if (!read_at(fd, 0, head, sizeof(head), size)) {
+    return "the header is truncated";
+  }
+  const bool w64 =
+      std::memcmp(head, "RIFF", 4) != 0 && std::memcmp(head, "RIFX", 4) != 0;
+  const bool big_endian = std::memcmp(head, "RIFX", 4) == 0;
+  // Wave64: chunk = 16-byte GUID + 8-byte size that includes these 24
+  // bytes, padded to a multiple of 8. RIFF: 4-byte ID + 4-byte size, padded
+  // to even.
+  const std::size_t header_len = w64 ? 24 : 8;
+  const std::uint64_t align = w64 ? 8 : 2;
+  static const unsigned char w64_fmt_guid[16] = {
+      0x66, 0x6d, 0x74, 0x20, 0xf3, 0xac, 0xd3, 0x11,
+      0x8c, 0xd1, 0x00, 0xc0, 0x4f, 0x8e, 0xdb, 0x8a};
+  static const unsigned char w64_data_guid[16] = {
+      0x64, 0x61, 0x74, 0x61, 0xf3, 0xac, 0xd3, 0x11,
+      0x8c, 0xd1, 0x00, 0xc0, 0x4f, 0x8e, 0xdb, 0x8a};
+
+  std::uint64_t pos = w64 ? 40 : 12;
+  constexpr int max_chunks = 256;
+  for (int i = 0; i < max_chunks; ++i) {
+    unsigned char ch[24];
+    if (!read_at(fd, pos, ch, header_len, size)) {
+      return "no fmt chunk found";
+    }
+    const std::uint64_t raw_len =
+        w64 ? get_uint(ch + 16, 8, false) : get_uint(ch + 4, 4, big_endian);
+    if (w64 && raw_len < header_len) {
+      return "invalid chunk size";
+    }
+    const std::uint64_t len = w64 ? raw_len - header_len : raw_len;
+    const bool is_fmt = w64 ? std::memcmp(ch, w64_fmt_guid, 16) == 0
+                            : std::memcmp(ch, "fmt ", 4) == 0;
+    const bool is_data = w64 ? std::memcmp(ch, w64_data_guid, 16) == 0
+                             : std::memcmp(ch, "data", 4) == 0;
+    const std::uint64_t body = pos + header_len;
+    if (is_fmt) {
+      if (len < 16) {
+        return "the fmt chunk is too short";
+      }
+      unsigned char fmt[40] = {};
+      const std::size_t n =
+          static_cast<std::size_t>(std::min<std::uint64_t>(len, sizeof(fmt)));
+      if (!read_at(fd, body, fmt, n, size)) {
+        return "the fmt chunk is truncated";
+      }
+      std::uint32_t tag = get_u16(fmt, big_endian);
+      if (tag == wave_format_extensible) {
+        // fmt: 16 bytes, cbSize (2), valid bits (2), channel mask (4), then
+        // the 16-byte subformat GUID, whose first 4 bytes are the tag.
+        if (len < 40) {
+          return "the extensible fmt chunk is too short";
+        }
+        const std::uint64_t sub = get_uint(fmt + 24, 4, big_endian);
+        if (sub != wave_format_pcm && sub != wave_format_ieee_float) {
+          return fmt::format("the extensible subformat 0x{:x} is not PCM or "
+                             "IEEE float",
+                             sub);
+        }
+        return std::string();
+      }
+      if (tag != wave_format_pcm && tag != wave_format_ieee_float) {
+        return fmt::format("the format tag 0x{:04x} is not PCM or IEEE float",
+                           tag);
+      }
+      return std::string();
+    }
+    if (is_data) {
+      return "no fmt chunk before the data chunk";
+    }
+    // Skip this chunk. Check the length before the padding is added: a
+    // Wave64 length near 2^64 would wrap around.
+    if (len > size - body) {
+      return "a chunk before the fmt chunk extends past the end of the file";
+    }
+    const std::uint64_t padded = len + ((align - (len % align)) % align);
+    if (padded > size - body) {
+      return "a chunk before the fmt chunk extends past the end of the file";
+    }
+    pos = body + padded;
+  }
+  return "no fmt chunk within the first 256 chunks";
+}
+
 } // namespace
 
 // Constructor
@@ -76,6 +212,9 @@ FileSource::FileSource(int dev_index)
 
 // Destructor
 FileSource::~FileSource() {
+  // End and join the reader thread first: it uses m_sfp.
+  stop();
+
   // Close sndfile.
   if (m_sfp) {
     sf_close(m_sfp);
@@ -207,10 +346,13 @@ bool FileSource::configure(const std::string &fname, bool raw,
   }
 
   // Open the file without blocking: open(2) of a FIFO without a writer would
-  // block, and SIGINT cannot interrupt it. Accept regular files only, checked
+  // block, and SIGINT cannot interrupt it. O_NOCTTY keeps a terminal device
+  // from becoming the controlling terminal, and O_CLOEXEC keeps the
+  // descriptor from child processes. Accept regular files only, checked
   // on the opened descriptor (no stat/open race). A pipe or a device could
   // also stall a read and then hang stop() in join().
-  const int fd = ::open(m_devname.c_str(), O_RDONLY | O_NONBLOCK);
+  const int fd =
+      ::open(m_devname.c_str(), O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
   if (fd < 0) {
     m_error = fmt::format("Failed to open {} : {}", m_devname, strerror(errno));
     return false;
@@ -239,6 +381,20 @@ bool FileSource::configure(const std::string &fname, bool raw,
     return false;
   }
 
+  // Check the format tag in the fmt chunk, so that a codec other than PCM or
+  // IEEE float (IMA ADPCM, MS ADPCM, A-law, MP3, ...) never reaches the
+  // codec setup of libsndfile (see CVE-2026-37555 in the README note on
+  // trusted input).
+  if (!raw) {
+    const std::string why =
+        check_wav_format_tag(fd, static_cast<std::uint64_t>(st.st_size));
+    if (!why.empty()) {
+      ::close(fd);
+      m_error = fmt::format("'{}': unsupported WAV file: {}", m_devname, why);
+      return false;
+    }
+  }
+
   // Open sndfile; SF_TRUE hands the descriptor to libsndfile, which closes it
   // also when sf_open_fd() fails.
   m_sfp = sf_open_fd(fd, SFM_READ, &m_sfinfo, SF_TRUE);
@@ -246,6 +402,15 @@ bool FileSource::configure(const std::string &fname, bool raw,
     // Set m_error and return false if sf_open_fd is failed.
     m_error = "Failed to open ";
     m_error += m_devname + " : " + sf_strerror(m_sfp);
+    return false;
+  }
+
+  // The samples are read as I/Q pairs, so the file needs exactly two
+  // channels (raw input is set to two above).
+  if (m_sfinfo.channels != 2) {
+    m_error = fmt::format("'{}' has {} channel(s); I/Q input needs exactly 2 "
+                          "channels (I and Q)",
+                          m_devname, m_sfinfo.channels);
     return false;
   }
 
@@ -448,7 +613,15 @@ bool FileSource::start(DataBuffer<IQSample> *buf, std::atomic_bool *stop_flag) {
     // other "--realtime" blocks in this file to drop it).
     make_producer("FileSource",
                   static_cast<double>(m_block_length) / m_sample_rate);
-    m_thread = std::make_unique<std::thread>(run);
+    m_stop_request.store(false);
+    m_frames_read = 0;
+    try {
+      m_thread = std::make_unique<std::thread>(run);
+    } catch (const std::exception &e) {
+      m_error = fmt::format("FileSource: cannot start the source thread: {}",
+                            e.what());
+      return false;
+    }
     return true;
   } else {
     m_error = "Source thread already started";
@@ -457,8 +630,10 @@ bool FileSource::start(DataBuffer<IQSample> *buf, std::atomic_bool *stop_flag) {
 }
 
 bool FileSource::stop() {
-  // Terminate thread.
+  // Terminate thread. The request makes run() return even if the caller did
+  // not set *m_stop_flag, so join() cannot hang; stop() is idempotent.
   if (m_thread) {
+    m_stop_request.store(true);
     m_thread->join();
     m_thread.reset();
   }
@@ -504,7 +679,12 @@ void FileSource::run() {
   // Use steady_clock so the cadence is immune to wall-clock (NTP) jumps.
   std::chrono::steady_clock::time_point begin =
       std::chrono::steady_clock::now();
-  while (!self->m_stop_flag->load()) {
+  bool ended_by_request = false;
+  for (;;) {
+    if (self->m_stop_flag->load() || self->m_stop_request.load()) {
+      ended_by_request = true;
+      break;
+    }
     // Read and convert samples.
     if (!get_samples(&iqsamples)) {
       break;
@@ -544,6 +724,18 @@ void FileSource::run() {
   if (self->m_producer) {
     self->m_producer->tick();
     self->m_producer->check();
+  }
+
+  // The file ended before the number of frames that it had at open time: it
+  // was truncated or replaced while it was read. The samples read so far are
+  // valid, so this is a warning and not an error (exit status unchanged).
+  if (!ended_by_request && self->m_sfinfo.frames > 0 &&
+      self->m_frames_read < static_cast<std::uint64_t>(self->m_sfinfo.frames)) {
+    StderrLog::println(
+        "{}WARNING: FileSource: the input ended after {} of {} "
+        "frames; the file was probably truncated while it was read",
+        self->m_status_line ? "\n" : "", self->m_frames_read,
+        static_cast<std::uint64_t>(self->m_sfinfo.frames));
   }
 
   // Push end.
@@ -608,6 +800,8 @@ bool FileSource::get_sf_read_float(IQSampleVector *samples) {
     // finish reading.
     return false;
   }
+
+  self->m_frames_read += static_cast<std::uint64_t>(n_read / 2);
 
   // setup iqsample
   samples->resize(n_read / 2);

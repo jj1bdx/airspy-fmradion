@@ -24,6 +24,8 @@
 #include <cstring>
 #include <fcntl.h>
 #include <fmt/format.h>
+#include <poll.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 #ifdef __APPLE__
@@ -62,6 +64,78 @@ static long mac_ring_frames(double latency_sec, double rate,
 
 // class SndfileOutput
 
+// libsndfile virtual I/O on a file descriptor. Every write error is recorded in
+// the FdSink, so the caller sees it for all formats. libsndfile's MP3 encoder
+// ignores a failed or short write, and the file would be truncated silently.
+namespace {
+
+// Return the file size of a regular file, or 0.
+sf_count_t vio_get_filelen(void *user) {
+  const auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  struct stat st;
+  if (fstat(sink->fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    return 0;
+  }
+  return static_cast<sf_count_t>(st.st_size);
+}
+
+sf_count_t vio_seek(sf_count_t offset, int whence, void *user) {
+  const auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  return static_cast<sf_count_t>(
+      lseek(sink->fd, static_cast<off_t>(offset), whence));
+}
+
+sf_count_t vio_read(void *ptr, sf_count_t count, void *user) {
+  const auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  for (;;) {
+    const ssize_t n = ::read(sink->fd, ptr, static_cast<size_t>(count));
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    return (n < 0) ? 0 : static_cast<sf_count_t>(n);
+  }
+}
+
+// Write all of the data. On an error, record the first one and return the
+// number of bytes written.
+sf_count_t vio_write(const void *ptr, sf_count_t count, void *user) {
+  auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  if (sink->failed) {
+    return 0;
+  }
+  const char *p = static_cast<const char *>(ptr);
+  sf_count_t done = 0;
+  while (done < count) {
+    const ssize_t n =
+        ::write(sink->fd, p + done, static_cast<size_t>(count - done));
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      sink->failed = true;
+      sink->error = strerror(errno);
+      break;
+    }
+    if (n == 0) {
+      sink->failed = true;
+      sink->error = "no data written";
+      break;
+    }
+    done += n;
+  }
+  return done;
+}
+
+sf_count_t vio_tell(void *user) {
+  const auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  return static_cast<sf_count_t>(lseek(sink->fd, 0, SEEK_CUR));
+}
+
+SF_VIRTUAL_IO fd_virtual_io = {vio_get_filelen, vio_seek, vio_read, vio_write,
+                               vio_tell};
+
+} // namespace
+
 // Constructor
 SndfileOutput::SndfileOutput(const std::string &filename,
                              unsigned int samplerate, bool stereo, int format)
@@ -93,13 +167,29 @@ SndfileOutput::SndfileOutput(const std::string &filename,
     return;
   }
 
-  m_sndfile = sf_open_fd(m_fd, SFM_WRITE, &m_sndfile_sfinfo, SF_TRUE);
+  m_sink.fd = m_fd;
+  m_virtual = (lseek(m_fd, 0, SEEK_CUR) != -1);
+  if (m_virtual) {
+    // A file: libsndfile writes through the callbacks above, which catch every
+    // write error.
+    m_sndfile =
+        sf_open_virtual(&fd_virtual_io, SFM_WRITE, &m_sndfile_sfinfo, &m_sink);
+  } else {
+    // A pipe or a terminal: libsndfile must know that the descriptor is not
+    // seekable (it rejects WAV, and does not write the MP3 Xing frame), which
+    // it learns only from sf_open_fd(). Write errors on a pipe are an EPIPE,
+    // which a short sf_write_float() count reports for raw and WAV output.
+    m_sndfile = sf_open_fd(m_fd, SFM_WRITE, &m_sndfile_sfinfo, SF_TRUE);
+  }
   if (m_sndfile == nullptr) {
     m_error =
         fmt::format("can not open '{}' ({})", filename, sf_strerror(nullptr));
     m_zombie = true;
     // sf_open_fd() with close_desc = SF_TRUE has already closed the descriptor
     // on failure; closing it again could close an unrelated descriptor.
+    if (m_virtual && m_fd != STDOUT_FILENO) {
+      ::close(m_fd);
+    }
     m_fd = -1;
     return;
   }
@@ -138,6 +228,7 @@ SndfileOutput::SndfileOutput(const std::string &filename,
 
   // Set MP3 parameters here
   if (filetype == SF_FORMAT_MPEG) {
+    m_is_mp3 = true;
     fmt::println(stderr, "Set MP3 parameters");
     // Set MP3 default format parameters to:
     // Variable bitrate mode, compression level = 0.1
@@ -172,10 +263,21 @@ void SndfileOutput::output_close() {
   if (m_sndfile) {
     const int err = sf_close(m_sndfile);
     m_sndfile = nullptr;
-    if (err != 0) {
+    if (m_sink.failed && !m_sink_error_reported) {
+      m_error = fmt::format("write failed ({})", m_sink.error);
+    } else if (err != 0) {
       m_error = fmt::format("sf_close failed ({})", sf_error_number(err));
     }
   }
+  // sf_open_virtual() does not close the descriptor; sf_close() closes one
+  // opened by sf_open_fd(). Standard output stays open. A failed close() can
+  // report a delayed write error.
+  if (m_virtual && m_fd >= 0 && m_fd != STDOUT_FILENO) {
+    if (::close(m_fd) != 0 && m_error.empty()) {
+      m_error = fmt::format("close failed ({})", strerror(errno));
+    }
+  }
+  m_fd = -1;
   // Set closed flag to prevent multiple closing
   m_closed = true;
 }
@@ -195,9 +297,40 @@ bool SndfileOutput::write(const SampleVector &samples) {
     return false;
   }
 
+  // libsndfile's MP3 encoder ignores a failed write, and on a pipe the
+  // virtual I/O callbacks are not used. Check whether the reader of the pipe
+  // has gone away (POLLHUP on macOS, POLLERR on Linux).
+  if (m_is_mp3 && !m_virtual) {
+    struct pollfd pfd = {m_fd, POLLOUT, 0};
+    if (poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLERR | POLLHUP)) != 0) {
+      m_error = "write failed (Broken pipe)";
+      return false;
+    }
+  }
+
   const sf_count_t size = samples.size();
+  const float *data = samples.data();
+  if (m_is_mp3) {
+    // The MP3 encoder of libsndfile fails on a sample of 10000 or more, NaN
+    // or Inf. Limit the samples to [-1, 1]; NaN becomes 0.
+    m_clipbuf.resize(samples.size());
+    std::transform(
+        samples.begin(), samples.end(), m_clipbuf.begin(), [](float v) {
+          return (v >= -1.0f && v <= 1.0f)
+                     ? v
+                     : ((v > 1.0f) ? 1.0f : ((v < -1.0f) ? -1.0f : 0.0f));
+        });
+    data = m_clipbuf.data();
+  }
   // Write samples to file with items.
-  sf_count_t k = sf_write_float(m_sndfile, samples.data(), size);
+  sf_count_t k = sf_write_float(m_sndfile, data, size);
+  if (m_sink.failed) {
+    // The descriptor failed, possibly in an earlier call that libsndfile
+    // buffered (MP3).
+    m_sink_error_reported = true;
+    m_error = fmt::format("write failed ({})", m_sink.error);
+    return false;
+  }
   if (k != size) {
     m_error = fmt::format("write failed ({})", sf_strerror(m_sndfile));
     return false;
@@ -235,7 +368,8 @@ PortAudioOutput::PortAudioOutput(const PaDeviceIndex device_index,
 
   m_paerror = Pa_Initialize();
   if (m_paerror != paNoError) {
-    add_paerror("Pa_Initialize()");
+    // Pa_Terminate() is not called after a failed Pa_Initialize().
+    add_paerror("Pa_Initialize()", false);
     return;
   }
 
@@ -546,14 +680,20 @@ AudioOutput::Telemetry PortAudioOutput::telemetry() const {
   return t;
 }
 
-// Terminate PortAudio
-// then add PortAudio error string to m_error and set m_zombie flag.
-void PortAudioOutput::add_paerror(const std::string &premsg) {
-  Pa_Terminate();
-  const std::string addmsg =
-      fmt::format("{}: PortAudio error: (number: {} message: {})", premsg,
-                  m_paerror, Pa_GetErrorText(m_paerror));
-  m_error.append(addmsg);
+// Terminate PortAudio (unless terminate is false), add the PortAudio error
+// string to m_error and set the m_zombie flag.
+void PortAudioOutput::add_paerror(const std::string &premsg, bool terminate) {
+  if (terminate) {
+    Pa_Terminate();
+  }
+  // m_paerror is paNoError when the failure is not a PortAudio call (for
+  // example a device number out of range): print no stale "Success".
+  if (m_paerror == paNoError) {
+    m_error.append(fmt::format("{}: PortAudio error", premsg));
+  } else {
+    m_error.append(fmt::format("{}: PortAudio error: (number: {} message: {})",
+                               premsg, m_paerror, Pa_GetErrorText(m_paerror)));
+  }
   m_zombie = true;
 }
 

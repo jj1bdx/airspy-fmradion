@@ -28,7 +28,7 @@
 #include "IfSimpleAgc.h"
 #include "SoftFM.h"
 
-/// Complete decoder for FM broadcast signal.
+/// Complete decoder for the AM family signals (AM, DSB, USB, LSB, CW, WSPR).
 class AmDecoder {
 public:
   // Static constants.
@@ -75,16 +75,13 @@ private:
   float m_baseband_level;
   float m_if_rms;
 
-  IQSampleVector m_buf_filtered;
   IQSampleVector m_buf_filtered1a;
   IQSampleVector m_buf_filtered1b;
   IQSampleVector m_buf_filtered2;
   IQSampleVector m_buf_filtered3;
   IQSampleDecodedVector m_buf_decoded;
   SampleVector m_buf_baseband_demod;
-  SampleVector m_buf_baseband_preagc;
   SampleVector m_buf_baseband;
-  SampleVector m_buf_mono;
 
   LowPassFilterFirIQ m_amfilter;
   LowPassFilterFirIQ m_cwfilter;

@@ -28,6 +28,7 @@
 
 #include "AirspyHFSource.h"
 #include "ConfigParser.h"
+#include "StderrLog.h"
 #include "Utility.h"
 
 // #define DEBUG_AIRSPYHFSOURCE 1
@@ -373,7 +374,14 @@ bool AirspyHFSource::start(DataBuffer<IQSample> *buf,
     make_producer("Airspy HF", (m_dev && rate > 0.0)
                                    ? airspyhf_get_output_size(m_dev) / rate
                                    : 0.0);
-    m_thread = std::make_unique<std::thread>(run, m_dev, m_stop_flag);
+    try {
+      m_thread = std::make_unique<std::thread>(run, m_dev, m_stop_flag);
+    } catch (const std::exception &e) {
+      m_running = false;
+      m_error = fmt::format(
+          "AirspyHFSource: cannot start the source thread: {}", e.what());
+      return false;
+    }
     return true;
   } else {
     fmt::println(stderr, "AirspyHFSource::start: error");
@@ -424,15 +432,15 @@ void AirspyHFSource::run(airspyhf_device *dev, std::atomic_bool *stop_flag) {
     // Only this thread stops streaming; stop() requests it and joins.
     const airspyhf_error stop_rc = (airspyhf_error)airspyhf_stop(dev);
     if (stop_rc != AIRSPYHF_SUCCESS) {
-      fmt::println(stderr, "AirspyHFSource::run: Cannot stop Airspy HF Rx: {}",
-                   fmt::underlying(stop_rc));
+      StderrLog::println("AirspyHFSource::run: Cannot stop Airspy HF Rx: {}",
+                         fmt::underlying(stop_rc));
     }
     if (lost && self) {
       self->fail_from_thread("Airspy HF: the device stopped streaming");
     }
   } else {
-    fmt::println(stderr, "AirspyHFSource::run: Cannot start Airspy HF Rx: {}",
-                 fmt::underlying(rc));
+    StderrLog::println("AirspyHFSource::run: Cannot start Airspy HF Rx: {}",
+                       fmt::underlying(rc));
     if (self) {
       self->fail_from_thread(
           fmt::format("Airspy HF: cannot start Rx: {}", fmt::underlying(rc)));
@@ -467,11 +475,22 @@ bool AirspyHFSource::stop() {
 }
 
 int AirspyHFSource::rx_callback(airspyhf_transfer_t *transfer) {
-  // interleaved I/Q samples
-  const std::size_t len = static_cast<std::size_t>(transfer->sample_count) * 2;
-
   AirspyHFSource *self = m_this.load();
-  if (self) {
+  // The library reports the number of complex samples as an int. Do not trust
+  // it: a negative value would become a huge size_t, and a huge value would
+  // make the callback allocate without bound. A transfer of no samples is
+  // ignored.
+  const int sample_count = transfer->sample_count;
+  if (sample_count < 0 || sample_count > max_transfer_samples) {
+    if (self) {
+      self->fail_from_thread(fmt::format(
+          "Airspy HF: invalid sample count {} in a transfer", sample_count));
+    }
+    return 0;
+  }
+  // interleaved I/Q samples
+  const std::size_t len = static_cast<std::size_t>(sample_count) * 2;
+  if (self && len > 0) {
     if (self->m_producer) {
       self->m_producer->on_callback();
     }

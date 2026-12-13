@@ -27,7 +27,10 @@
 
 class AudioResampler {
 public:
-  // maximum input buffer size
+  // Chunk size of the r8brain resampler: the largest number of input samples
+  // given to it in one call. process() accepts any input length and splits
+  // longer input into chunks of at most this size; callers need not limit
+  // their block size.
   static constexpr int max_input_length = 32768;
   // r8brain: ReqTransBand 15% of output Nyquist (passband edge 20.4 kHz, above
   // the 19 kHz pilot), 120 dB stop-band; 2.1 ms group delay vs 34.4 ms for
@@ -39,11 +42,15 @@ public:
   // output_rate: output sampling rate.
   AudioResampler(const double input_rate, const double output_rate);
   // Process monaural audio samples,
-  // converting input_rate to output_rate.
+  // converting input_rate to output_rate. The input may have any length.
+  // samples_out is replaced by the output for the whole input.
   void process(const SampleVector &samples_in, SampleVector &samples_out);
 
 private:
   std::unique_ptr<r8b::CDSPResampler> m_cdspr;
+  // Double-precision input chunk of process(); a member so that the capacity
+  // is reused and no allocation happens per block.
+  DoubleVector m_input_double;
 };
 
 #endif

@@ -32,6 +32,8 @@
 #include <queue>
 #include <vector>
 
+#include "StderrLog.h"
+
 // Timing statistics of a DataBuffer (all times in nanoseconds).
 struct DataBufferStats {
   /// Wake-latency thresholds in ms for wake_over[].
@@ -81,10 +83,14 @@ public:
   // memory stays bounded when the consumer lags a real-time source. The warning
   // is printed only at the first drop of each overflow episode (a run of
   // consecutive pushes that each drop a block), to avoid flooding stderr from
-  // the source callback thread. It shows the running total at that time.
+  // the source callback thread. It shows the running total at that time. At
+  // most one line per second is printed; a later line tells how many were
+  // suppressed, so a source that alternates between overflow and recovery
+  // cannot flood stderr.
   inline void push(std::vector<Element> &&samples) {
     if (!samples.empty()) {
       std::uint64_t dropped = 0;
+      std::uint64_t suppressed = 0;
       const std::int64_t now_ns = clock_ns();
       {
         std::scoped_lock<std::mutex> lock(m_mutex);
@@ -108,11 +114,30 @@ public:
           }
         }
         m_max_queue_size = std::max(m_max_queue_size, m_queue.size());
+        if (dropped > 0) {
+          // The first line of a run is printed at once.
+          if (!m_have_warned || (now_ns - m_last_warn_ns >= warn_interval_ns)) {
+            m_have_warned = true;
+            m_last_warn_ns = now_ns;
+            suppressed = m_suppressed_warnings;
+            m_suppressed_warnings = 0;
+          } else {
+            m_suppressed_warnings++;
+            dropped = 0;
+          }
+        }
         // unlock m_mutex here by getting out of scope
       }
       if (dropped > 0) {
-        fmt::println(stderr, "DataBuffer: queue overflow, dropped blocks = {}",
-                     dropped);
+        if (suppressed > 0) {
+          StderrLog::println(
+              "DataBuffer: queue overflow, dropped blocks = {} ({} "
+              "earlier overflow messages suppressed)",
+              dropped, suppressed);
+        } else {
+          StderrLog::println("DataBuffer: queue overflow, dropped blocks = {}",
+                             dropped);
+        }
       }
       m_cond.notify_all();
     }
@@ -267,7 +292,13 @@ private:
     m_stats.wake_hist[bucket]++;
   }
 
+  // Minimum time between two overflow warnings.
+  static constexpr std::int64_t warn_interval_ns = 1000000000;
+
   bool m_end_marked;
+  bool m_have_warned = false;
+  std::int64_t m_last_warn_ns = 0;
+  std::uint64_t m_suppressed_warnings = 0;
   bool m_overflowing = false; // the previous push dropped a block
   std::uint64_t m_dropped_blocks = 0;
   std::size_t m_max_queue_size = 0;

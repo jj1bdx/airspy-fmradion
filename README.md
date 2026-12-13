@@ -127,6 +127,16 @@ cmake -S . -B build
 cmake --build build --target all
 ```
 
+The build uses `-Wall -Wextra`. It also uses these hardening options:
+
+* `-fstack-protector-strong`
+* `-D_FORTIFY_SOURCE=2` (for optimized builds)
+* a position-independent executable (PIE)
+* on Linux, the linker options `-Wl,-z,relro,-z,now`
+* with `-DHARDENING_STDLIB=ON` (off by default), the standard library checks `_GLIBCXX_ASSERTIONS` (libstdc++) and `_LIBCPP_HARDENING_MODE_FAST` (libc++)
+
+`EXTRA_FLAGS` and `EXTRA_LIBS` come last on the command lines and can remove these options (for example `-fno-stack-protector`); CMake prints a warning for the common cases. `-DSTRIP_BUILD_PATHS=ON` maps the source directory to `.` in the binary (`-ffile-prefix-map`), which removes the absolute paths that the {fmt} submodule puts into it. It is off by default; a debugger then needs a source path substitution.
+
 To check that all submodules are at their pinned commits and have no local changes:
 
 ```sh
@@ -138,18 +148,18 @@ CMake also prints a warning at configure time when a submodule is not at its pin
 ## Basic command options
 
 * `-m modtype` is modulation type, one of `fm`, `nbfm`, `am`, `dsb`, `usb`, `lsb`, `cw`, `wspr` (default fm)
-  * In `cw` mode the IF AGC holds its gain for 500 ms after a key-down, then raises it slowly (20 dB in about 0.5 s), so the noise stays low in key-up gaps. After a strong in-band burst, reception returns in about 0.8 s. See doc/CW\_AGC\_RESULTS\_20261212.md
+  * In `cw` mode the IF AGC holds its gain for 500 ms after the last sample whose power after the gain is above the reference level 1 (a key-down, or a noise peak), then raises it slowly (20 dB in about 0.5 s), so the noise stays low in key-up gaps. After a strong in-band burst, reception returns in about 0.8 s. See doc/CW\_AGC\_RESULTS\_20261212.md
 * `-t devtype` is mandatory and must be `airspy` for Airspy R2 / Airspy Mini, `airspyhf` for Airspy HF+, `rtlsdr` for RTL-SDR, `filesource` for the File Source driver, and `spyserver` for an Airspy SpyServer.
 * `-q` Quiet mode.
 * `-v` Show output/queue/SDR drop counters on the status line (a summary is printed at exit unless `-q` is used)
-* `-c config` Comma separated list of configuration options as key=value pairs or just key for switches. Depends on device type (see next paragraph). A key that the device type does not use is ignored with a warning that lists the valid keys.
-* `-d devidx` Device index, 'list' to show device list (default 0)
+* `-c config` Comma separated list of configuration options as key=value pairs or just key for switches. Depends on device type (see next paragraph). A key that the device type does not use is ignored with a warning that lists the valid keys (control characters and non-ASCII bytes in an unknown key are shown as `\xNN`).
+* `-d devidx` Device index, or the exact string `list` to show the device list (default 0). Any other value that is not an integer is an error
 * `-M` Disable stereo decoding
 * `-R filename` Write audio data as raw `S16_LE` samples. Use filename `-` to write to stdout
 * `-F filename` Write audio data as raw `FLOAT_LE` samples. Use filename `-` to write to stdout
 * `-W filename` Write audio data as RF64/WAV `S16_LE` samples. Use filename `-` to write to stdout (_pipe is not supported_)
 * `-G filename` Write audio data as RF64/WAV `FLOAT_LE` samples. Use filename `-` to write to stdout (_pipe is not supported_)
-* `-C filename`  Write audio data to MP3 file of VBR -V 1. Use filename '-' to write to stdout. (_libsndfile must be built with LAME and mpg123 support; otherwise opening the output file fails_)
+* `-C filename`  Write audio data to MP3 file of VBR -V 1. Use filename '-' to write to stdout. (_libsndfile must be built with LAME and mpg123 support; otherwise opening the output file fails_). Samples are limited to the range -1 to 1 before encoding, and NaN is written as 0, because the MP3 encoder of libsndfile fails on larger values
 * `-P device_num` Play audio via PortAudio device index number. Use string `-` to specify the default PortAudio device
 * `-L ms` Set PortAudio output suggested latency in milliseconds. Valid range: 1 to 100 (default: floored at 40 milliseconds) (`-L` is ignored unless PortAudio output (`-P`) is used). See [Output latency and the `-L` option](#output-latency-and-the--l-option) for the measured delays
 * `--portaudio-prefill ms` Write ms of silence into the PortAudio output once, before the first audio block (a fixed cushion against stalls; adds ms of latency). Valid range: 0 to 100 (default: 0 = off). Clamped to the granted capacity minus one audio block (use with `-L 8` to `-L 10`; ignored unless `-P` is used)
@@ -158,13 +168,28 @@ CMake also prints a warning at configure time when a submodule is not at its pin
 * `-T filename` Write pulse-per-second timestamps. Use filename '-' to write to stdout
 * `-X` Shift pilot phase (for Quadrature Multipath Monitor) (-X is ignored under mono mode (-M))
 * `-U` Set deemphasis to 75 microseconds (default: 50)
+  * `-E`, `-X` and `-U` act on FM only. With another modulation type they are ignored, and a warning is printed
 * `-f` Set Filter type
   * for FM: wide and default: none, medium: +-156kHz, narrow: +-121kHz
   * for AM: wide: +-9kHz, default: +-6kHz, medium: +-4.5kHz, narrow: +-3kHz
   * for NBFM: wide: +-20kHz, default: +-10kHz, medium: +-8kHz, narrow: +-6.25kHz
-* `-l dB` Enable IF squelch, set the level to minus given value of dB
+* `-l dB` Enable IF squelch, set the level to minus given value of dB. Valid range: 0 to 200. A larger value would make the squelch level underflow to 0, so that the squelch never closes
 * `-E stages` Enable multipath filter for FM. Size this to the echo delay spread (For stable reception only: turn off if reception becomes unstable). The value is between 1 to 1024.
-* `-r ppm` Set IF offset in ppm (range: greater than -1000000 and less than +1000000 ppm) (Note: this option affects output pitch and timing: *use for the output timing compensation only!*
+* `-r ppm` Set IF offset in ppm (range: greater than -1000000 and less than +1000000 ppm) (Note: this option affects output pitch and timing: *use for the output timing compensation only!*)
+
+### Option syntax
+
+* A long option must be written with its full name (for example `--play`, `--raw`, `--portaudio-latency`). An abbreviation such as `--pl` is rejected with an error that names the full option. The value follows as `--name value` or `--name=value`. Short options (`-P`) are not affected.
+* The values of `-l`, `-r` and `-L` are read as floating-point numbers. Besides the decimal forms (`1e3`), the suffixes `k`, `M` and `G` (1k = 1000, 1M = 1000000, 1G = 1000000000) and hexadecimal floating-point numbers (`0x1p3`) are accepted. For example, `-r 10k` is 10000 ppm. NaN and Inf are rejected.
+* In the `-c` configuration, the integer values of `freq` and `srate` (all device types) and of the SpyServer `blklen` accept the suffix `k` (1k = 1000; lowercase, integers only: `82500k` is 82500000, but `1.5k` is an error).
+
+### Exit status and termination
+
+* The exit status is 0 after a normal end (end of the input file, or one termination signal) and 1 after any error: a failed configuration, a source that fails or stops while running, or a failed write to the audio output (for example, a full disk or a closed pipe) or a failed close of it. After a write error the message `ERROR: AudioOutput: ...` is printed.
+* A write error is detected for all output formats, including MP3 (`-C`), which libsndfile would otherwise truncate silently. A failed write to the timestamp file (`-T`) is reported at the end of the run and also gives exit status 1.
+* The output file is opened after the source has been configured. A failed configuration therefore does not truncate an existing output file.
+* SIGPIPE is ignored. A pipe whose reader has closed gives a write error and exit status 1.
+* The first SIGINT, SIGQUIT or SIGTERM stops the program normally: the output is closed and the summary is printed. A second termination signal that arrives at least 1 second after the first one exits at once (status 128 plus the signal number: 130 for SIGINT, 143 for SIGTERM) without closing the output. Use it only when the first signal did not end the program, for example when a write to a stalled output pipe or an audio device blocks. A second signal within 1 second of the first one is ignored, so that a double Ctrl-C does not skip the closing of the output. The MP3 tail and the last blocks may be missing after an exit without cleanup.
 
 ## Timestamp file format
 
@@ -240,7 +265,7 @@ USB DAC, against an analog FM radio receiving the same broadcast (macOS
 7.7, 8.7, 12.5, 14.4, 15.7, 16.6, 19.7, 20.7, 22.9, 25.4, 28.0, 29.7, 32.8, 33.8
 , 36.4, 37.2, 38.6, 40.2, 42.1, 43.4, 43.9, 44.5, 48.0, 49.6`
 * `srate=<int>` Device sample rate. valid values in the [900001, 3200000] range. (default `1152000`)
-* `blklen=<int>` Device block length in bytes (default RTL-SDR default i.e. 64k)
+* `blklen=<int>` Block length in I/Q samples (default `16384`). The value is limited to the range 4096 to 65536 and rounded down to a multiple of 4096; a message is printed when it is adjusted
 * `agc` Activates device AGC (default off)
 * `antbias` Turn on the antenna bias for remote LNA (default off)
 
@@ -248,7 +273,7 @@ USB DAC, against an analog FM radio receiving the same broadcast (macOS
 
 * `freq=<int>` Frequency of radio station in Hz.
 * `srate=<int>` IF sample rate in Hz.
-* `filename=<string>` Source file name. The file must be a regular file (not a pipe or a device). Without `raw`, it must be a WAV (RIFF/RIFX `WAVE`, including WAVE_FORMAT_EXTENSIBLE) or Wave64 file; other containers are rejected before libsndfile parses them. Supported encodings: `FLOAT`, `S24_LE`, `S16_LE`, `U8`. Input files are parsed by libsndfile; use only files from trusted sources.
+* `filename=<string>` Source file name. The file must be a regular file (not a pipe or a device). Without `raw`, it must be a WAV (RIFF/RIFX `WAVE`, including WAVE_FORMAT_EXTENSIBLE) or Wave64 file; other containers are rejected before libsndfile parses them. A WAV file must have two channels (I and Q). Supported encodings: `FLOAT`, `S24_LE`, `S16_LE`, `S8` (`PCM_S8`), `U8`. Input files are parsed by libsndfile; use only files from trusted sources.
 * `zero_offset` Set if the source file is in zero offset, which requires Fs/4 IF shifting.
 * `blklen=<int>` Set block length in samples.
 * `raw` Set if the file is raw binary.
@@ -260,12 +285,12 @@ USB DAC, against an analog FM radio receiving the same broadcast (macOS
 
 * `host=<string>` Server host name, IPv4 address, or IPv6 address (default `127.0.0.1`)
 * `port=<int>` Server TCP port (default `5555`)
-* `freq=<int>` Frequency of the radio station in Hz (default 100M: `100000000`). It must be inside the I/Q center frequency range that the server reports.
-* `srate=<int>` I/Q sample rate in Hz. It must be one of the rates the server offers: its maximum rate divided by a power of two. `list` lists the valid rates and exits. Default: the lowest offered rate at or above the demodulator rate (384 kHz for FM, 48 kHz for the other modes), or at or above twice the demodulator rate when the Fs/4 shift is on (see `ifshift`), among the rates that are whole numbers. A rate with a fraction, such as 92187.5 Hz from an Airspy HF+ server at 1.475 MHz divided by 16, is used only if no whole-number rate qualifies, because airspy-fmradion handles the rate as a whole number (92187 Hz, 5.4 ppm off); when such a rate is skipped, a startup line names it. If the server offers no such rate, the highest allowed rate is used with a warning. A rate below the demodulator rate is accepted with a warning; FM stereo and RDS quality degrade below 384 kHz.
+* `freq=<int>` Frequency of the radio station in Hz (default 100M: `100000000`; a `k` suffix means 1000). It must be inside the I/Q center frequency range that the server reports.
+* `srate=<int>` I/Q sample rate in Hz (a `k` suffix means 1000). It must be one of the rates the server offers: its maximum rate divided by a power of two. `list` lists the valid rates and exits. Default: the lowest offered rate at or above the demodulator rate (384 kHz for FM, 48 kHz for the other modes), or at or above twice the demodulator rate when the Fs/4 shift is on (see `ifshift`), among the rates that are whole numbers. A rate with a fraction, such as 92187.5 Hz from an Airspy HF+ server at 1.475 MHz divided by 16, is used only if no whole-number rate qualifies, because airspy-fmradion handles the rate as a whole number (92187 Hz, 5.4 ppm off); when such a rate is skipped, a startup line names it. If the server offers no such rate, the highest allowed rate is used with a warning. A rate below the demodulator rate is accepted with a warning; FM stereo and RDS quality degrade below 384 kHz.
 * `decimation=<int>` Decimation stage, instead of `srate` (the rate is the maximum rate divided by 2 to the power of this value)
 * `format=<string>` I/Q sample format: `auto`, `float`, `int24`, `int16`, or `uint8` (default `auto`: the format the server forces, if any; otherwise `uint8` for RTL-SDR and `int16` for the others). A format given here is requested unless the server forces another one.
 * `gain=<int>` Gain index, from 0 to the maximum index of the device. Sent only if the server allows control; otherwise ignored with a warning. Not sent if not given.
-* `blklen=<int>` Block length in samples, from 1024 to 65536 (default: the largest power of two not above 1/100 of the I/Q rate, within that range; 5 to 10 milliseconds of data at FM rates)
+* `blklen=<int>` Block length in samples, from 1024 to 65536; a `k` suffix means 1000 (default: the largest power of two not above 1/100 of the I/Q rate, within that range; 5 to 10 milliseconds of data at FM rates)
 * `timeout=<int>` Timeout in milliseconds for the connection, the handshake, and receiving data (default `5000`)
 * `dgain=<int>` Reserved for the server's digital gain (`IQ_DIGITAL_GAIN`). The key is accepted but not implemented: it is ignored with a warning and nothing is sent to the server.
 * `ifshift=<string>` Fs/4 shift against the DC spike of zero-IF devices: `auto`, `on`, or `off` (default `auto`). With the shift, airspy-fmradion requests the I/Q center frequency `freq` minus 1/4 of the I/Q rate and shifts the stream back by the same amount, as it does for a local RTL-SDR, so the device's DC spike is moved out of the demodulator band. `auto` turns the shift on for zero-IF servers other than Airspy HF+: RTL-SDR servers, and servers of other device types at a maximum rate of 768 kHz or higher. Airspy R2 and Mini servers sample a real IF and an Airspy HF+ below 768 kHz uses a low IF, so they get no shift. An Airspy HF+ at 768 kHz or higher is zero IF, but libairspyhf removes its DC spike, so `auto` leaves the shift off there too (see the note on the startup tone below). The shift needs an I/Q rate of at least twice the demodulator rate (768 kHz for FM, 96 kHz for the other modes); with a lower rate (for example, a lower `srate`) `auto` turns it off with a warning, and `on` is an error. `on` forces the shift on any server; `off` disables it.
@@ -276,7 +301,7 @@ Notes:
 * **Control.** If the server does not allow control, airspy-fmradion cannot change the gain, and the frequency must be inside the range around the device center frequency set by the server or by another client. If the server allows control and another client moves the frequency during reception, airspy-fmradion requests its own frequency again, up to 3 times in a row, and then warns and continues.
 * **DC spike.** On a zero-IF server (see `ifshift`), a warning is printed when the device center frequency is within 5 kHz of the station frequency, because the device's DC spike, unless the server removes it, may then be inside the audio passband. If the server allows control, it tunes the device center to the requested I/Q center frequency; with the Fs/4 shift this is 1/4 of the I/Q rate away from the station, so no warning is printed. Without the shift the warning is printed at startup. Without control, the device center is set by the server or another client, and the warning depends on where it is. Low-IF servers (Airspy R2, Mini, and HF+ below 768 kHz) and Airspy HF+ servers at any rate get no warning.
 * **Startup tone (Airspy HF+).** On an Airspy HF+ server at 768 kHz or higher without the Fs/4 shift (the default), AM can start with a 5 kHz tone of 0.13 to 0.2 s, at startup and after the server retunes. It comes from the DC removal of libairspyhf, which needs that long to settle after a retune. FM is not affected. `ifshift=on` moves it out of the audio, at twice the network rate.
-* **Errors.** If the server closes the connection, sends no data for `timeout` milliseconds, or sends no I/Q samples for `timeout` milliseconds (while it still sends other messages), airspy-fmradion prints the reason and exits with status 1. It does not reconnect.
+* **Errors.** If the server closes the connection, sends no data for `timeout` milliseconds, or sends no I/Q samples for `timeout` milliseconds (while it still sends other messages), airspy-fmradion prints the reason and exits with status 1. It does not reconnect. Each message must arrive completely within `timeout` milliseconds, so a server that sends a message very slowly also gives this error. The first SIGINT or SIGTERM also ends the wait for the connection and for the handshake within about 100 ms; it does not interrupt the host name lookup. Messages caused by the server are limited to 5 lines per second, followed by a line with the number of suppressed messages, and the `DataBuffer: queue overflow` line to one per second.
 * **Security.** The SpyServer protocol has no authentication and no encryption. Use it only on a trusted network, or through a tunnel such as SSH.
 
 Bandwidth of the I/Q stream, without the message headers and the TCP/IP overhead (about 1 to 3 percent more):

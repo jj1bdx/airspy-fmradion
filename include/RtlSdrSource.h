@@ -97,6 +97,12 @@ private:
   std::unique_ptr<std::thread> m_thread;
   // Set by run() as its last action; stop() repeats the cancel until then.
   std::atomic_bool m_run_finished{false};
+  // Set by stop(): a return of rtlsdr_read_async() without it, and without
+  // the caller's stop flag, means that the device was lost.
+  std::atomic_bool m_stop_request{false};
+
+  /// Largest transfer length accepted in the callback, in bytes.
+  static constexpr std::uint32_t max_transfer_bytes = 1u << 20;
 };
 
 #endif

@@ -6,6 +6,13 @@ project(airspy-fmradion)
 # Enable compile_commands.json as default
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Build the executable as PIE (CMP0083 is NEW with
+# cmake_minimum_required 3.21), and the libraries, including the
+# submodule libraries added below, as position-independent code.
+include(CheckPIESupported)
+check_pie_supported(LANGUAGES CXX)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
 # Remove the source directory path from __FILE__ (fmt) and from debug
 # info, for binaries that are shared. Debuggers then need a source path
 # substitution. This must come before add_subdirectory(), which copies
@@ -248,19 +255,77 @@ set(OPTIMIZATION_FLAGS "-O3 -ftree-vectorize ")
 ##
 # cmake-format: on
 
-# Hardening: fortified libc calls need optimization (an unoptimized
-# build, such as the valgrind one above, would only warn). Remove any
-# default definition first (some distributions predefine it) to avoid a
-# redefinition warning.
-set(HARDENING_FLAGS "")
+# Hardening flags.
+#
+# * -fstack-protector-strong: stack canaries for functions with arrays
+#   or address-taken locals.
+# * _FORTIFY_SOURCE: fortified libc calls. This needs optimization (an
+#   unoptimized build, such as the valgrind one above, would only warn).
+#   Remove any default definition first (some distributions predefine
+#   it) to avoid a redefinition warning.
+# * Position-independent executable (PIE), with
+#   CMAKE_POSITION_INDEPENDENT_CODE below.
+# * On Linux, the linker options -z relro and -z now (full RELRO).
+# * Standard library assertions, only with -DHARDENING_STDLIB=ON (see
+#   the option below).
+#
+# EXTRA_FLAGS comes last in the compiler flags and can override them,
+# for example with -fno-stack-protector. The check below warns about
+# that, and the build skill and README document it.
+set(HARDENING_FLAGS "-fstack-protector-strong")
 if(OPTIMIZATION_FLAGS MATCHES "-O[123s]")
-  set(HARDENING_FLAGS "-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
+  string(APPEND HARDENING_FLAGS
+         " -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2")
 endif()
 
-# Common compiler flags and options.
+# Cheap checks of the standard library: libstdc++ assertions
+# (operator[], front, back and similar) and the libc++ fast hardening
+# mode. A library that does not know one of the macros ignores it. Off
+# by default: see the measurement in the build skill.
+option(HARDENING_STDLIB
+       "Enable libstdc++ assertions and the libc++ fast hardening mode"
+       OFF)
+if(HARDENING_STDLIB)
+  string(
+    APPEND
+    HARDENING_FLAGS
+    " -D_GLIBCXX_ASSERTIONS -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST"
+  )
+endif()
+
+# Full RELRO on Linux (macOS does not use ELF relocation sections).
+if(UNIX AND NOT APPLE)
+  string(APPEND CMAKE_EXE_LINKER_FLAGS " -Wl,-z,relro,-z,now")
+endif()
+
+# Warn when EXTRA_FLAGS removes a hardening flag (it is placed last).
+foreach(
+  removing_flag
+  -fno-stack-protector
+  -fno-pie
+  -fno-PIE
+  -fno-pic
+  -fno-PIC
+  -no-pie
+  -U_FORTIFY_SOURCE
+  -D_FORTIFY_SOURCE=0
+  -D_FORTIFY_SOURCE=1
+  -Wl,-z,norelro
+  -Wl,-z,lazy)
+  string(FIND "${EXTRA_FLAGS} ${EXTRA_LIBS}" "${removing_flag}"
+              flag_position)
+  if(NOT flag_position EQUAL -1)
+    message(
+      WARNING "EXTRA_FLAGS or EXTRA_LIBS contains ${removing_flag}, "
+              "which removes a hardening flag")
+  endif()
+endforeach()
+
+# Common compiler flags and options. CMAKE_CXX_FLAGS (for example a
+# sanitizer option given on the command line) is kept and comes first.
 #
 set(CMAKE_CXX_FLAGS
-    "-Wall -std=c++20 -Wextra ${OPTIMIZATION_FLAGS} ${HARDENING_FLAGS} ${AIRSPY_INCLUDE_OPTION} ${AIRSPYHF_INCLUDE_OPTION} ${EXTRA_FLAGS}"
+    "${CMAKE_CXX_FLAGS} -Wall -std=c++20 -Wextra ${OPTIMIZATION_FLAGS} ${HARDENING_FLAGS} ${AIRSPY_INCLUDE_OPTION} ${AIRSPYHF_INCLUDE_OPTION} ${EXTRA_FLAGS}"
 )
 
 # For building airspy-fmradion sources

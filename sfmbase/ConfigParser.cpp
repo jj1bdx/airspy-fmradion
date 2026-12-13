@@ -92,13 +92,30 @@ void ConfigParser::parse_config_string(const std::string &text,
   }
 }
 
+// Return text with each control character and each byte outside ASCII
+// replaced by \xNN, so a key from the command line cannot change the
+// terminal state when it is echoed.
+static std::string printable(const std::string &text) {
+  std::string out;
+  for (const char ch : text) {
+    const unsigned char uc = static_cast<unsigned char>(ch);
+    if (uc >= 0x20 && uc < 0x7f) {
+      out += ch;
+    } else {
+      out += fmt::format("\\x{:02x}", uc);
+    }
+  }
+  return out;
+}
+
 void ConfigParser::warn_unknown_keys(
     const ConfigParser::map_type &parsed, std::string_view source,
     std::initializer_list<std::string_view> known) const {
   std::string unknown;
   for (const auto &[key, value] : parsed) {
     if (std::find(known.begin(), known.end(), key) == known.end()) {
-      unknown += unknown.empty() ? key : ", " + key;
+      const std::string shown = printable(key);
+      unknown += unknown.empty() ? shown : ", " + shown;
     }
   }
   if (unknown.empty()) {

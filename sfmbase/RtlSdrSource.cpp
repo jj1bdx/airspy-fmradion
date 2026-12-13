@@ -33,9 +33,64 @@
 #include "ConfigParser.h"
 #include "IfResampler.h"
 #include "RtlSdrSource.h"
+#include "StderrLog.h"
 #include "Utility.h"
 
 std::atomic<RtlSdrSource *> RtlSdrSource::m_this{nullptr};
+
+namespace {
+
+// Describe a negative return value of librtlsdr. Most functions return -1 for
+// every failure, and some return a negative libusb error code; the two
+// overlap at -1 (LIBUSB_ERROR_IO), so the text covers both. strerror() is
+// not applicable: these are not errno values.
+std::string rtlsdr_error_text(int code) {
+  const char *text = nullptr;
+  switch (code) {
+  case -1:
+    text = "device not found or cannot be accessed, or I/O error";
+    break;
+  case -2:
+    text = "invalid parameter or device not streaming";
+    break;
+  case -3:
+    text = "access denied (insufficient permissions)";
+    break;
+  case -4:
+    text = "no such device (it may have been disconnected)";
+    break;
+  case -5:
+    text = "entity not found";
+    break;
+  case -6:
+    text = "resource busy (in use by another program or driver)";
+    break;
+  case -7:
+    text = "operation timed out";
+    break;
+  case -8:
+    text = "overflow";
+    break;
+  case -9:
+    text = "pipe error";
+    break;
+  case -10:
+    text = "system call interrupted";
+    break;
+  case -11:
+    text = "insufficient memory";
+    break;
+  case -12:
+    text = "operation not supported";
+    break;
+  default:
+    text = "unknown error";
+    break;
+  }
+  return fmt::format("code {}: {}", code, text);
+}
+
+} // namespace
 
 // Open RTL-SDR device.
 RtlSdrSource::RtlSdrSource(int dev_index)
@@ -51,7 +106,7 @@ RtlSdrSource::RtlSdrSource(int dev_index)
 
   if (r < 0) {
     m_error = "Failed to open RTL-SDR device (";
-    m_error += strerror(-r);
+    m_error += rtlsdr_error_text(r);
     m_error += ")";
   } else {
     m_gains = get_tuner_gains();
@@ -327,7 +382,14 @@ bool RtlSdrSource::start(DataBuffer<IQSample> *buf,
     const double rate = static_cast<double>(get_sample_rate());
     make_producer("RTL-SDR", rate > 0.0 ? m_block_length / rate : 0.0);
     m_run_finished.store(false, std::memory_order_release);
-    m_thread = std::make_unique<std::thread>(run, m_dev, stop_flag);
+    m_stop_request.store(false);
+    try {
+      m_thread = std::make_unique<std::thread>(run, m_dev, stop_flag);
+    } catch (const std::exception &e) {
+      m_error =
+          fmt::format("RTL-SDR: cannot start the source thread: {}", e.what());
+      return false;
+    }
     return true;
   } else {
     m_error = "Source thread already started";
@@ -339,6 +401,8 @@ bool RtlSdrSource::stop() {
   // Idempotent: only act when the source thread has not been joined yet,
   // so the destructor can call stop() unconditionally.
   if (m_thread) {
+    // Tell run() that the end of the async loop is not a device loss.
+    m_stop_request.store(true);
     // Last policy check while the source thread is still running.
     if (m_producer) {
       m_producer->check();
@@ -388,9 +452,19 @@ void RtlSdrSource::run(struct rtlsdr_dev *dev, std::atomic_bool *stop_flag) {
   // is called from stop().
   int r = rtlsdr_read_async(dev, rx_callback, nullptr, 0,
                             static_cast<uint32_t>(2 * self->m_block_length));
-  if (r < 0 && !stop_flag->load()) {
-    fmt::println(stderr, "RtlSdrSource::run: rtlsdr_read_async failed: {}", r);
-    self->fail_from_thread("rtlsdr_read_async failed");
+  // Without a stop request, a callback failure or a stop flag, the loop
+  // ended by itself: the device was unplugged or stopped delivering.
+  const bool requested =
+      stop_flag->load() || self->m_stop_request.load() || self->thread_failed();
+  if (!requested) {
+    if (r < 0) {
+      StderrLog::println("RtlSdrSource::run: rtlsdr_read_async failed: {}",
+                         rtlsdr_error_text(r));
+      self->fail_from_thread(fmt::format(
+          "RTL-SDR: rtlsdr_read_async failed: {}", rtlsdr_error_text(r)));
+    } else {
+      self->fail_from_thread("RTL-SDR: the device stopped streaming");
+    }
   }
 
   // Streaming has ended: mark the end of the stream so a consumer blocked in
@@ -406,6 +480,16 @@ void RtlSdrSource::run(struct rtlsdr_dev *dev, std::atomic_bool *stop_flag) {
 void RtlSdrSource::rx_callback(unsigned char *buf, uint32_t len, void *ctx) {
   (void)ctx;
   RtlSdrSource *self = m_this.load();
+  // The length comes from the library; do not trust it. A length of 0 or 1 is
+  // ignored in callback(); an excessive one ends the stream.
+  if (len > max_transfer_bytes) {
+    if (self) {
+      self->fail_from_thread(
+          fmt::format("RTL-SDR: invalid transfer length {}", len));
+      rtlsdr_cancel_async(self->m_dev);
+    }
+    return;
+  }
   if (self) {
     // No exception may cross the C library frames. Record the failure and end
     // the async loop (allowed from the callback); run() then returns.

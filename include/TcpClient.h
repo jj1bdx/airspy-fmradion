@@ -45,10 +45,13 @@ public:
 
   /// Resolve host (name, IPv4 or IPv6 literal) and numeric port, and
   /// connect. Tries every address getaddrinfo() returns, in order, each
-  /// within timeout. Name resolution itself has no timeout. On failure,
-  /// returns false and sets error.
+  /// within timeout. Name resolution itself has no timeout and cannot be
+  /// cancelled. *cancel (may be nullptr) is checked at least every 100 ms
+  /// while waiting for a connection; when it becomes true, connect() stops
+  /// at once. On failure, returns false and sets error.
   bool connect(const std::string &host, const std::string &port,
-               std::chrono::milliseconds timeout, std::string &error);
+               std::chrono::milliseconds timeout, std::string &error,
+               const std::atomic_bool *cancel = nullptr);
 
   /// Request a socket receive buffer size in bytes; call after connect().
   /// Returns the size the kernel reports afterwards, or 0 on failure.
@@ -82,6 +85,12 @@ public:
   Result write_all(const void *src, std::size_t len,
                    std::chrono::milliseconds timeout);
 
+  /// As write_all(), but return Timeout at once, without sending, when
+  /// another thread is inside write_all(). For a best-effort message that
+  /// must not wait for that thread.
+  Result try_write_all(const void *src, std::size_t len,
+                       std::chrono::milliseconds timeout);
+
   /// Wake a read_exact() or write_all() blocked in another thread; they
   /// return Cancelled. Safe to call from any thread. Does not close the
   /// descriptor. The effect lasts until the next connect(): every later
@@ -111,6 +120,8 @@ private:
 
   Result wait_fd(short events, std::chrono::milliseconds timeout,
                  const std::atomic_bool *cancel);
+  Result write_locked(const void *src, std::size_t len,
+                      std::chrono::milliseconds timeout);
   void set_error(const std::string &msg);
 
   std::atomic<int> m_fd{-1};

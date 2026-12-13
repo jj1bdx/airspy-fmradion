@@ -77,7 +77,15 @@ void StatusPrinter::run() {
       m_cond.wait_for(lock, interval, [this] { return m_stop; });
       stopping = m_stop;
     }
-    print();
+    try {
+      print();
+    } catch (...) {
+      // stderr cannot be written (closed, or a broken pipe with SIGPIPE
+      // ignored). An exception must not end the thread with
+      // std::terminate(); stop printing. The decode loop does not depend on
+      // this thread.
+      return;
+    }
     if (stopping) {
       break;
     }

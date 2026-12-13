@@ -142,9 +142,6 @@ public:
 
   // Process samples in-place.
   void process_inplace(SampleVector &samples);
-
-private:
-  BiquadIirFilter m_iirfilter;
 };
 
 #endif
