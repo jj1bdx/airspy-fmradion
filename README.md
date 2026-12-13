@@ -46,6 +46,11 @@ airspy-fmradion -t airspyhf -q \
 airspy-fmradion -m am -t airspyhf -q \
     -c freq=666k \
     -G output_f32_le.wav
+
+# AM from a SpyServer, 32-bit float WAV output (pipe is not supported)
+airspy-fmradion -m am -t spyserver -q \
+    -c host=spyserver.local,port=5555,freq=666k \
+    -G output_f32_le.wav
 ```
 
 ### airspy-fmradion requirements
