@@ -129,6 +129,15 @@ std::uint32_t w64_guid_hash(const unsigned char *guid) {
   return h;
 }
 
+constexpr int max_chunks = 256;
+
+// Maximum number of sub-chunks of one LIST chunk that is examined.
+constexpr int max_sub_chunks = 65536;
+
+// Chunks larger than this are rejected: libsndfile passes the size of a chunk
+// to skip through an int, so a larger size is a jump backward.
+constexpr std::uint64_t max_skipped_chunk_size = 0x7fffffff;
+
 // A RIFF chunk before the fmt chunk is skipped by size by libsndfile, except
 // for the chunks it parses (wav.c, wav_read_header). Return true for IDs that
 // libsndfile parses and that this check cannot follow: some of them end at a
@@ -158,7 +167,6 @@ bool is_plain_info_list(int fd, std::uint64_t body, std::uint64_t len,
   static const char *const special[] = {"adtl", "INFO", "exif", "data",
                                         "labl", "DISP", "ltxt", "note"};
   std::uint64_t off = 4;
-  constexpr int max_sub_chunks = 65536;
   for (int i = 0; off < len; ++i) {
     unsigned char sub[8];
     if (i >= max_sub_chunks || len - off < sizeof(sub) ||
@@ -215,11 +223,336 @@ std::string check_fmt_chunk(int fd, std::uint64_t body, std::uint64_t len,
   return std::string();
 }
 
-constexpr int max_chunks = 256;
+// Return true if the 4-byte ID is one of the NUL-free strings in list.
+template <std::size_t N>
+bool is_one_of(const unsigned char *id, const char *const (&list)[N]) {
+  return std::any_of(std::begin(list), std::end(list), [id](const char *s) {
+    return std::memcmp(id, s, 4) == 0;
+  });
+}
 
-// Chunks larger than this are rejected before the fmt chunk: libsndfile
-// passes the size on as a 32-bit value in some places.
-constexpr std::uint64_t max_skipped_chunk_size = 0x7fffffff;
+// Chunks that libsndfile 1.2.2 (wav.c, wav_read_header) skips by size after
+// the fmt chunk. PEAK is included: libsndfile either reads exactly the chunk
+// or fails to open the file.
+constexpr const char *const skipped_chunk_ids[] = {
+    "iXML", "strc", "afsp", "clm ", "elmo", "levl", "plst", "minf",
+    "elm1", "regn", "ovwf", "inst", "AFAn", "umid", "SyLp", "Cr8r",
+    "JUNK", "_PMX", "DISP", "MEXT", "FLLR", "PAD ", "PEAK"};
+
+// Sub-chunk IDs of a LIST chunk that libsndfile reads into a 2048 byte
+// buffer (wavlike.c, wavlike_subchunk_parse).
+constexpr const char *const info_text_ids[] = {
+    "ISFT", "ICOP", "IARL", "IART", "ICMT", "ICRD", "IENG",
+    "IGNR", "INAM", "IPRD", "ISBJ", "ISRC", "IAUT", "ITRK"};
+
+constexpr std::uint32_t info_buffer_size = 2048;
+
+// Read the 32-bit size field at offset off.
+bool read_size_at(int fd, std::uint64_t off, std::uint64_t size,
+                  bool big_endian, std::uint32_t &value) {
+  unsigned char b[4];
+  if (!read_at(fd, off, b, sizeof(b), size)) {
+    return false;
+  }
+  value = static_cast<std::uint32_t>(get_uint(b, 4, big_endian));
+  return true;
+}
+
+// Simulate wavlike_subchunk_parse() of libsndfile 1.2.2 for the LIST (or
+// INFO) chunk whose body starts at offset body and has the size csize in its
+// header. libsndfile keeps two positions: the one where it reads next (l) and
+// the file position (f), which is ahead of l after a step back. Return an
+// empty string and set l and f to the positions after the parse, or return the
+// reason for the rejection.
+//
+// The sub-chunk loop of libsndfile calculates in 32 bits. A size of
+// 2^32 - k in a sub-chunk that has no special treatment passes its test
+// (bytesread + size > length) after the wrap around, and its skip is a step
+// back by k bytes, which can end up in an endless loop. This simulation
+// rejects such a sub-chunk and any other one that is larger than the rest of
+// the LIST chunk, with the sum calculated in 64 bits.
+std::string check_list_chunk_after_fmt(int fd, std::uint64_t body,
+                                       std::uint32_t csize, std::uint64_t size,
+                                       bool big_endian, std::uint64_t &l,
+                                       std::uint64_t &f) {
+  static const char *const reason_truncated =
+      "a LIST chunk after the fmt chunk has a truncated sub-chunk header";
+  if (csize <= 8) {
+    // A short chunk (a broken file written by PEAK): libsndfile reads 4
+    // bytes and steps to the end of the chunk by size.
+    if (body + 4 > size) {
+      return reason_truncated;
+    }
+    l = body + csize;
+    f = std::max(f, std::max(l, body + 4));
+    return std::string();
+  }
+  // The length is clamped to the end of the file.
+  std::uint64_t len = csize;
+  if (body + len > size) {
+    len = size - body;
+  }
+  if (len > max_skipped_chunk_size) {
+    return "a LIST chunk after the fmt chunk is too large";
+  }
+  std::uint64_t bytesread = 0;
+  for (int i = 0; bytesread < len; ++i) {
+    unsigned char id[4];
+    if (i >= max_sub_chunks) {
+      return "a LIST chunk after the fmt chunk has too many sub-chunks";
+    }
+    if (!read_at(fd, body + bytesread, id, sizeof(id), size)) {
+      return reason_truncated;
+    }
+    bytesread += 4;
+    const std::string_view name(reinterpret_cast<const char *>(id), 4);
+    if (name == "adtl" || name == "INFO") {
+      continue; // no size field
+    }
+    if (name == "exif") {
+      return "a LIST chunk after the fmt chunk has an exif sub-chunk, which is "
+             "not supported";
+    }
+    if (name == "data") {
+      // libsndfile steps back 4 bytes and returns to the chunk loop, which
+      // reads this sub-chunk as a data chunk.
+      l = body + bytesread - 4;
+      f = std::max(f, body + bytesread);
+      return std::string();
+    }
+    if (std::memcmp(id, "\0\0\0\0", 4) == 0) {
+      break; // the rest of the chunk is skipped
+    }
+    std::uint32_t sub_size = 0;
+    if (!read_size_at(fd, body + bytesread, size, big_endian, sub_size)) {
+      return reason_truncated;
+    }
+    bytesread += 4;
+    if (is_one_of(id, info_text_ids)) {
+      // 32-bit arithmetic as in libsndfile; a size of 2048 or more ends the
+      // parse before anything is skipped.
+      const std::uint32_t padded = sub_size + (sub_size & 1);
+      if (padded >= info_buffer_size || bytesread + padded > len) {
+        break;
+      }
+      bytesread += padded;
+    } else if (name == "labl") {
+      // The size is followed by a 4-byte mark ID.
+      std::uint32_t mark_id = 0;
+      if (!read_size_at(fd, body + bytesread, size, big_endian, mark_id)) {
+        return reason_truncated;
+      }
+      bytesread += 4;
+      std::uint32_t text = sub_size - 4;
+      text += text & 1;
+      if (text < 1 || text >= info_buffer_size || bytesread + text > len) {
+        break;
+      }
+      bytesread += text;
+    } else if (name == "DISP" || name == "ltxt" || name == "note") {
+      break; // ends the parse in either case
+    } else {
+      // The sum is calculated in 64 bits (see above).
+      const std::uint64_t padded = std::uint64_t{sub_size} + (sub_size & 1);
+      if (bytesread > len || padded > len - bytesread) {
+        // The ID is not printed: it can be any 4 bytes.
+        return "a sub-chunk of a LIST chunk after the fmt chunk is larger "
+               "than the rest of the chunk";
+      }
+      bytesread += padded;
+    }
+  }
+  // cleanup_subchunk_parse: skip to the end of the chunk.
+  bytesread = std::max(bytesread, len);
+  l = body + bytesread;
+  f = std::max(f, l);
+  return std::string();
+}
+
+// Walk the chunks that follow the fmt chunk (RIFF/RIFX), see
+// check_wav_format_tag(). The fmt chunk has the size fmt_len and its body
+// starts at fmt_body. Return an empty string if libsndfile stops or fails
+// before it reaches anything that this walk cannot follow.
+//
+// libsndfile 1.2.2 (wav.c) reads chunk headers until the end of the file, and
+// for a seekable file it goes on after the data chunk: it clamps the length of
+// the data chunk to the file, adds one for an odd length, and continues
+// there. This walk keeps the position where libsndfile reads next (l) and the
+// file position (f), which is ahead of l after a step back. It stops where
+// libsndfile stops:
+//   - the chunk size of the last chunk is the file size or more;
+//   - f is within 4 bytes of the end of the file;
+//   - a marker of zero;
+//   - an unknown marker with a size of 0xffff0000 or more, the ID3v1 trailer,
+//     or a marker that is not printable at a position that is a multiple of 4.
+// An unknown marker that is not printable at another position makes libsndfile
+// step back 3 bytes and parse again from there; this walk does the same.
+//
+// A chunk that libsndfile parses and that does not end at the position where
+// a skip by its size would end is followed only if it ends there for a valid
+// chunk, and the file is rejected otherwise. LIST and INFO chunks are checked
+// by check_list_chunk_after_fmt(). The chunks that libsndfile reads field by
+// field (fact, cue, smpl, acid, bext, cart) must lie within the file.
+std::string check_riff_chunks_after_fmt(int fd, std::uint64_t size,
+                                        bool big_endian, std::uint64_t fmt_body,
+                                        std::uint64_t fmt_len) {
+  if (fmt_len > max_skipped_chunk_size) {
+    return std::string(); // libsndfile fails to open the file
+  }
+  // RIFF size as libsndfile corrects it (only used for the data chunk).
+  std::uint32_t riff_size = 0;
+  if (!read_size_at(fd, 4, size, big_endian, riff_size)) {
+    return "the header is truncated";
+  }
+  if (size < static_cast<std::uint32_t>(riff_size + 8)) {
+    riff_size = static_cast<std::uint32_t>(size - 8);
+  }
+
+  std::uint64_t l = fmt_body + fmt_len;
+  std::uint64_t f = l;
+  std::uint32_t csize = static_cast<std::uint32_t>(fmt_len);
+  for (int i = 0; i < max_chunks; ++i) {
+    if (csize >= size || f + 4 >= size) {
+      return std::string();
+    }
+    l += csize & 1;
+    f = std::max(f, l);
+    unsigned char ch[8];
+    if (!read_at(fd, l, ch, sizeof(ch), size)) {
+      return "a chunk header after the fmt chunk is truncated";
+    }
+    const std::string_view name(reinterpret_cast<const char *>(ch), 4);
+    csize = static_cast<std::uint32_t>(get_uint(ch + 4, 4, big_endian));
+    const std::uint64_t sz = csize;
+    l += sizeof(ch);
+    f = std::max(f, l);
+    const std::uint64_t body = l;
+    if (std::memcmp(ch, "\0\0\0\0", 4) == 0) {
+      return std::string(); // libsndfile stops at a zero marker
+    }
+
+    if (name == "LIST" || name == "INFO") {
+      const std::string why =
+          check_list_chunk_after_fmt(fd, body, csize, size, big_endian, l, f);
+      if (!why.empty()) {
+        return why;
+      }
+      continue;
+    }
+    if (name == "data") {
+      std::uint64_t datalength = sz;
+      if (sz == 0 && riff_size == 8 && size > 44) {
+        datalength = size - body; // a file that was not closed properly
+      }
+      datalength = std::min(datalength, size - body);
+      datalength += sz & 1;
+      csize = 0; // the padding is part of the skip
+      l += datalength;
+      f = l;
+      continue;
+    }
+    if (name == "RIFF" || name == "RIFX") {
+      return fmt::format("a '{}' chunk after the fmt chunk is not supported",
+                         name);
+    }
+    if (name == "fmt ") {
+      // libsndfile ignores a second fmt chunk and does not skip its body: it
+      // reads the body as chunks.
+      continue;
+    }
+
+    // Chunks that libsndfile reads (not skips) must be within the file, and
+    // their size must be usable as a (signed) 32-bit number.
+    const bool is_fact = name == "fact";
+    const bool is_cue = name == "cue ";
+    const bool is_smpl = name == "smpl";
+    const bool is_acid = name == "acid";
+    const bool is_bext = name == "bext" && sz >= 602;
+    const bool is_cart = name == "cart" && sz >= 2048;
+    if (is_fact || is_cue || is_smpl || is_acid || is_bext || is_cart) {
+      if (sz > max_skipped_chunk_size || sz > size - body) {
+        return fmt::format("a '{}' chunk after the fmt chunk extends past the "
+                           "end of the file or is too large",
+                           name);
+      }
+      if ((is_cue || is_cart) && big_endian) {
+        // libsndfile switches to little endian when it reads a cue point or
+        // a cart chunk, and keeps that for the rest of the file.
+        return fmt::format("a '{}' chunk after the fmt chunk in a RIFX file "
+                           "is not supported",
+                           name);
+      }
+      if (is_fact) {
+        if (sz < 4) {
+          return "a fact chunk after the fmt chunk is shorter than 4 bytes";
+        }
+      } else if (is_cue) {
+        // 4 bytes of count, then 24 bytes for each cue point.
+        unsigned char c[4];
+        if (sz < 4 || !read_at(fd, body, c, sizeof(c), size)) {
+          return "a cue chunk after the fmt chunk is shorter than 4 bytes";
+        }
+        const std::uint64_t count = get_uint(c, 4, big_endian);
+        if (count <= 2500 && 4 + 24 * count > sz) {
+          return "a cue chunk after the fmt chunk is shorter than its count "
+                 "of cue points";
+        }
+      } else if (is_smpl) {
+        // libsndfile reads 36 bytes and the loops, and pads the length.
+        const std::uint64_t padded = sz + (sz & 1);
+        if (sz < 36 || padded > size - body) {
+          return "a smpl chunk after the fmt chunk is shorter than 36 bytes "
+                 "or has no pad byte at the end of the file";
+        }
+        l = body + padded;
+        f = std::max(f, l);
+        continue;
+      } else if (is_acid) {
+        const std::uint64_t padded = sz + (sz & 1);
+        if (sz < 24) {
+          return "an acid chunk after the fmt chunk is shorter than 24 bytes";
+        }
+        l = body + padded;
+        f = std::max(f, l);
+        continue;
+      }
+      l = body + sz;
+      f = std::max(f, l);
+      continue;
+    }
+
+    // A bext chunk of less than 602 bytes and a cart chunk of less than 2048
+    // bytes are skipped.
+    if (!is_one_of(ch, skipped_chunk_ids) && name != "bext" && name != "cart") {
+      // An unknown marker.
+      if (csize >= 0xffff0000u) {
+        return std::string(); // libsndfile exits the parser
+      }
+      if (std::memcmp(ch, "TAG", 3) == 0 && l - 8 + 128 == size) {
+        return std::string(); // ID3v1 trailer
+      }
+      if (!is_printable_id(ch)) {
+        if ((f & 3) == 0) {
+          return std::string(); // libsndfile exits the parser
+        }
+        l -= 3; // libsndfile resynchronizes
+        continue;
+      }
+    }
+    // Skip by size. A size that does not fit in an int is a jump backward in
+    // libsndfile, which ends the parse if the size is not less than the file
+    // size, and which this walk does not follow otherwise.
+    if (sz >= size) {
+      return std::string();
+    }
+    if (sz > max_skipped_chunk_size) {
+      return fmt::format("a '{}' chunk after the fmt chunk is too large", name);
+    }
+    l += sz;
+    f = std::max(f, l);
+  }
+  return "more than 256 chunks after the fmt chunk";
+}
 
 // RIFF/RIFX walk, see check_wav_format_tag().
 std::string check_riff_format_tag(int fd, std::uint64_t size, bool big_endian) {
@@ -232,7 +565,11 @@ std::string check_riff_format_tag(int fd, std::uint64_t size, bool big_endian) {
     const std::uint64_t len = get_uint(ch + 4, 4, big_endian);
     const std::uint64_t body = pos + sizeof(ch);
     if (std::memcmp(ch, "fmt ", 4) == 0) {
-      return check_fmt_chunk(fd, body, len, size, big_endian);
+      const std::string why = check_fmt_chunk(fd, body, len, size, big_endian);
+      if (!why.empty()) {
+        return why;
+      }
+      return check_riff_chunks_after_fmt(fd, size, big_endian, body, len);
     }
     if (std::memcmp(ch, "data", 4) == 0) {
       return "no fmt chunk before the data chunk";
@@ -372,7 +709,8 @@ std::string check_w64_format_tag(int fd, std::uint64_t size) {
 // is PCM, IEEE float, or WAVE_FORMAT_EXTENSIBLE with a PCM or float
 // subformat. Otherwise return the reason for the rejection. Codecs such as
 // IMA ADPCM would make libsndfile set up a decoder; a file that needs one is
-// not I/Q data anyway.
+// not I/Q data anyway. A RIFF/RIFX file is also walked after the fmt chunk,
+// see below, so that libsndfile is not given a header that makes it loop.
 //
 // The check must see the same fmt chunk as libsndfile (wav.c, w64.c). The
 // rules below follow the source of libsndfile 1.2.2; another version has to
@@ -392,7 +730,28 @@ std::string check_w64_format_tag(int fd, std::uint64_t size) {
 //     not a plain INFO list that fills the chunk exactly;
 //   - a size of 2^31 or more, or beyond the end of the file.
 // The fmt chunk is the first one with the ID "fmt ". libsndfile ignores any
-// later one in a RIFF file.
+// later one in a RIFF file, but it does not skip the body of that chunk.
+//
+// After the fmt chunk (RIFF/RIFX only), the walk goes on to the end of what
+// libsndfile 1.2.2 parses, including the chunks after the data chunk
+// (check_riff_chunks_after_fmt). It has to be sure of the position of each
+// chunk: it models the odd padding, the clamping of the data length to the
+// file, the stop at a chunk size that is the file size or more, the zero
+// marker, and the rules for an unknown marker. The reason is a bug in
+// wavlike_subchunk_parse() of libsndfile 1.2.2 (and of the upstream master
+// that was checked): the size of a sub-chunk of a LIST chunk that has no
+// special treatment is added to the number of bytes read in 32 bits, and
+// skipped as an int, so a size of 2^32 - k makes libsndfile step back k bytes
+// and parse the same sub-chunks again without end, inside sf_open_fd(). Every
+// LIST or INFO chunk after the fmt chunk is therefore simulated, and the file
+// is rejected if a sub-chunk is larger than the rest of its chunk (the sum in
+// 64 bits), or if it has an exif sub-chunk (exif_subchunk_parse() was not
+// reviewed). The LIST chunk before the fmt chunk has a stricter rule (above).
+// The other chunks are accepted only if libsndfile ends at the position where
+// this walk ends: a chunk that libsndfile reads field by field (fact, cue,
+// smpl, acid, bext and cart of the sizes it reads) must lie in the file, and
+// cue and cart (which switch libsndfile to little endian) are rejected in a
+// RIFX file. Wave64 has no such parser: w64.c only logs a list chunk.
 //
 // Wave64 (the same rules apply) has more differences. libsndfile compares a
 // weak hash of each GUID, so a chunk with another GUID can be a fmt chunk

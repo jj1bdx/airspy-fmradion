@@ -297,6 +297,54 @@ Odd chunk sizes are padded to even by libsndfile 1.2.2, as the old walk did, so 
 - 13 valid layouts still accepted, including `LIST`/INFO, `JUNK`, `bext`, `fact` and `auxi` before the fmt chunk, RIFX, float and Wave64.
 - A property fuzz of about 1.23 million generated headers: libsndfile never read a format tag other than PCM, float or EXTENSIBLE in a file the check accepted. The old check failed on 55 of 60,000 such files.
 
-**Remaining issue:** a `LIST` chunk after the fmt chunk with a sub-chunk size from 0xFFFFFFF4 to 0xFFFFFFFC makes libsndfile 1.2.2 loop forever inside `sf_open_fd()`. The check does not look past the fmt chunk. Input files must still come from trusted sources.
+**Remaining issue:** a `LIST` chunk after the fmt chunk, before or after the data chunk, can make libsndfile 1.2.2 loop forever inside `sf_open_fd()`. The cause is a sub-chunk whose size is close to 2^32: libsndfile's bounds check wraps around in 32 bits, and the skip that follows moves the read position backward. The loop is endless when the backward jump lands on the start of an earlier sub-chunk. Whether it does depends on the file contents, not on a fixed range of sizes; for example, 0xFFFFFFF3, 0xFFFFFFF4, 0xFFFFFFF7, 0xFFFFFFF8 and 0xFFFFFFE8 hang in the test files, while most values between them do not. This check did not look past the fmt chunk. Upstream master has the same bug (libsndfile issue #1118; the fix in pull request #1211 is not merged). Fixed by the next follow-up, "LIST chunks after the fmt chunk".
 
 **Version:** the rules follow libsndfile 1.2.2. Other versions, including 1.1.x, which CMake accepts, have not been checked.
+
+## Follow-up: LIST chunks after the fmt chunk
+
+The investigation is in doc/LIBSNDFILE_20261213.md. Root cause in libsndfile 1.2.2 and in master `396a715`: in the default case of `wavlike_subchunk_parse()` (`src/wavlike.c`), the check `bytesread + chunk_size > chunk_length` wraps in `uint32_t`. The skip passes the size through an `int` in `psf_binheader_readf()`, so a padded size of 2^32 - k moves the read position back k bytes. If it lands on an earlier sub-chunk, the parse never ends. The top-level chunk loop in `src/wav.c` cannot loop this way, because it stops when a chunk size is at least the file size.
+
+**Signals:** the first SIGINT, SIGQUIT or SIGTERM only sets `stop_flag`, which libsndfile never reads. A second signal sent 1 s or more after the first ends the process with status 128 + signal, as designed. An earlier test that seemed to need SIGKILL had sent only one SIGTERM.
+
+**New rules** (`sfmbase/FileSource.cpp`, RIFF and RIFX only):
+
+- **The walk continues past the fmt chunk and past the data chunk.** It follows libsndfile 1.2.2:
+  - odd sizes are padded;
+  - the data length is clamped to the file;
+  - the same stop conditions are used: a chunk size at least the file size, a zero marker, an unknown chunk with size 0xffff0000 or more, an ID3 trailer, and a non-printable ID at an aligned position;
+  - the 3-byte step back after a non-printable ID at an unaligned position is copied.
+- **Each `LIST` or `INFO` chunk is checked by a copy of the sub-chunk loop of `wavlike_subchunk_parse()`.** A sub-chunk of unknown type is rejected when its padded size, computed in 64 bits, is larger than the rest of the chunk. This is the rule of pull request #1211.
+  - The named `INFO` sub-chunks, `labl`, `DISP`, `ltxt` and `note` follow libsndfile's own limits, so long comments are still accepted.
+  - A `LIST` chunk with an `exif` sub-chunk is rejected, because libsndfile's `exif` parser was not reviewed.
+- **Chunks that libsndfile reads field by field** (`fact`, `cue `, `smpl`, `acid`, a `bext` of 602 bytes or more, a `cart` of 2048 bytes or more) must lie within the file and hold the fields libsndfile reads.
+- **Rejected outright:**
+  - `RIFF` or `RIFX` after the fmt chunk;
+  - more than 256 chunks after the fmt chunk;
+  - in a RIFX file, `cue ` and a `cart` of 2048 bytes or more, which switch libsndfile to little-endian reads for the rest of the header.
+- **Wave64 is unchanged.** libsndfile only logs its `list` chunks, and the check already rejects any chunk after the data chunk. RF64 is rejected before libsndfile opens the file.
+
+**Files that libsndfile opens but the check now rejects:** all of these are corrupt or unusual.
+
+- A `LIST` sub-chunk larger than the rest of its chunk, which libsndfile skips as "too big".
+- A `LIST` chunk with an `exif` sub-chunk, or with a sub-chunk header cut off by the end of the file.
+- `fact`, `smpl` or `acid` chunks that are too short.
+- A `cue ` chunk shorter than its point count.
+- A field-by-field chunk that extends past the end of the file.
+- 5 to 7 stray bytes at the end of the file.
+- In a file larger than 2 GiB, a skipped chunk of 2^31 bytes or more.
+
+**Tests:**
+
+- No warnings in the Release and ASan+UBSan builds.
+- 21/21 outputs (7 test files in fm, am and nbfm) byte-identical to `f27285d`; 9/9 under ASan, with no reports.
+- 108 test files: the hang files and hand-made files, the earlier crafted sets, and 34 generated valid layouts.
+  - Every file that hangs libsndfile is rejected.
+  - The 44 earlier crafted files give the same results as `f27285d`.
+  - 32 valid layouts are still accepted. These include `LIST`/INFO before and after the data chunk; `LIST` adtl with `labl`, `note` and `ltxt`; `JUNK`, `bext`, `fact`, `cue `, `smpl`, `inst`, `PEAK`, `acid`, `cart` and `PAD ` after the fmt chunk; odd data chunks; data sizes of 0 and 0xFFFFFFFF; RIFX; trailing zeros and an ID3 trailer.
+  - The other 2 generated files fail for other reasons: one is malformed, and libsndfile rejects it too; the other is mono.
+- A property fuzz with a 1 s hang limit on `sf_open_fd()` in a child process, over 300,000 generated headers:
+  - 143,180 headers were accepted, and none of them hung libsndfile, set up a codec, or contained a `LIST` chunk the walk had missed.
+  - On the first 40,000 of these headers, the `f27285d` check accepted 1,511 that hang libsndfile.
+
+**Not tested:** files larger than 2 GiB; exact offsets of chunks other than `LIST` against libsndfile (the fuzz compares hangs, codec setup and the `LIST` chunks found); libsndfile versions other than 1.2.2 and master `396a715`.
