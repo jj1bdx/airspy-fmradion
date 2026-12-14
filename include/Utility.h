@@ -102,17 +102,12 @@ inline float rms_level_sample(const IQSampleVector &samples) {
   if (n == 0) {
     return 0.0f;
   }
-  // Scratch buffer for the squared magnitudes, kept between calls so that
-  // each call does not allocate. It grows to the largest block size.
-  thread_local volk::vector<float> magnitude_sq;
-  if (magnitude_sq.size() < n) {
-    magnitude_sq.resize(n);
-  }
-
-  IQSample::value_type level = 0;
-
-  volk_32fc_magnitude_squared_32f(magnitude_sq.data(), samples.data(), n);
-  volk_32f_accumulator_s32f(&level, magnitude_sq.data(), n);
+  // The sum of re^2 + im^2 over all samples is the dot product of the
+  // interleaved float array with itself. The C++ standard allows accessing a
+  // std::complex<float> array as a float array of twice the length.
+  const float *f = reinterpret_cast<const float *>(samples.data());
+  float level = 0.0f;
+  volk_32f_x2_dot_prod_32f(&level, f, f, 2 * n);
   // Return RMS level
   return std::sqrt(level / n);
 }
