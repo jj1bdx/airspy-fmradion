@@ -55,7 +55,7 @@ CPU figures below are estimates, not measurements.
 ## Implementation status (2026-12-14)
 
 All commits below are on `dev` after `56d6ef5`. As of 2026-12-14 they are
-not pushed.
+pushed to `origin/dev`.
 
 | # | Candidate | Status | Commit | Measured result | Details |
 |---|---|---|---|---|---|
