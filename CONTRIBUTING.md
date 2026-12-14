@@ -47,6 +47,15 @@ The coding style is defined in the file `.clang-format`. To follow this style, d
 clang-format -i main.cpp include/*.h sfmbase/*.cpp
 ```
 
+### Avoid `auto`
+
+The project does not recommend the use of `auto` unless it is absolutely necessary and there is no other way to write the code. Write the type of each variable explicitly. For the two cases where C++20 requires `auto`:
+
+* A lambda stored in a variable: use a named function, a local class with `operator()`, or `std::function` instead.
+* A structured binding: use a reference to the element type instead (e.g., `const map_type::value_type &entry` and `entry.first`).
+
+See `doc/AUTO_TYPE_REMOVAL_20261214.md` for how `auto` was removed from the code.
+
 ## CMakeLists.txt coding style
 
 Use cmake-format, a part of [cmake language tools](https://cmake-format.readthedocs.io/en/latest/).
