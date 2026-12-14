@@ -17,6 +17,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+#include <algorithm>
+
 #include "FineTuner.h"
 
 // class FineTuner
@@ -48,6 +50,8 @@ void FineTuner::set_freq_shift(const int freq_shift) {
 }
 
 // Process samples.
+// Multiplies the input by the table, one contiguous table segment per VOLK
+// call: from m_index to the table end, then from the table start.
 void FineTuner::process(const IQSampleVector &samples_in,
                         IQSampleVector &samples_out) {
   unsigned int tblidx = m_index;
@@ -56,9 +60,14 @@ void FineTuner::process(const IQSampleVector &samples_in,
 
   samples_out.resize(n);
 
-  for (unsigned int i = 0; i < n; i++) {
-    samples_out[i] = samples_in[i] * m_table[tblidx];
-    tblidx++;
+  unsigned int done = 0;
+  while (done < n) {
+    const unsigned int chunk = std::min(n - done, tblsiz - tblidx);
+    volk_32fc_x2_multiply_32fc(samples_out.data() + done,
+                               samples_in.data() + done,
+                               m_table.data() + tblidx, chunk);
+    done += chunk;
+    tblidx += chunk;
     if (tblidx == tblsiz) {
       tblidx = 0;
     }

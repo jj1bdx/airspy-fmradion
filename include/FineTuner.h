@@ -36,7 +36,7 @@ public:
   // freq_shift / table_size.
   void set_freq_shift(const int freq_shift);
 
-  // Process samples.
+  // Process samples. samples_in and samples_out must be different vectors.
   void process(const IQSampleVector &samples_in, IQSampleVector &samples_out);
 
 private:
