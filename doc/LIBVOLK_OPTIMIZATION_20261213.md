@@ -3,8 +3,8 @@
 Scope: `main.cpp`, `sfmbase/*.cpp`, `include/*.h` on branch `dev` at
 `56d6ef5`. Not in scope: `r8brain-free-src/`, `fmt/`,
 `cmake-git-version-tracking/`. The review in sections 1 to 6 changed no
-source file; sections 7, 9, and 11 record the changes made after it, and
-sections 8 and 10 record the tests of those changes. Statements in
+source file; sections 7, 9, 11, and 12 record the changes made after it,
+and sections 8 and 10 record the tests of those changes. Statements in
 sections 2 and 3 that were found wrong later are marked "corrected
 2026-12-14". The section "Implementation status" after the summary lists
 what has been implemented and tested.
@@ -65,7 +65,7 @@ not pushed.
 | 3.4 | `FourthConverterIQ::process` | Done | `4a0e83c` | bit-identical; 3.9x to 4.8x faster in a microbenchmark; about 1 % less user CPU in an FM file decode | sections 7, 8 |
 | 3.5 | `adjust_gain` at 48 kHz | Done (same change as 3.1 option A) | `950a5cd` | squelch path byte-identical; NBFM ≤ 1 ULP (-144.5 dB peak) | section 9 |
 | 3.6 | PortAudio clamp | Not done | — | — | — |
-| 3.7 | Airspy and Airspy HF+ callbacks | Done with `std::memcpy`; the FileSource `sf_read_float` change not done | `ff5df53` | bit-identical (same byte count) | sections 7, 8 |
+| 3.7 | Airspy and Airspy HF+ callbacks; FileSource read | Done: `std::memcpy` in the Airspy and Airspy HF+ callbacks; FileSource reads into the output vector | `ff5df53`, `e76b9f5` | bit-identical (same byte count); FileSource decodes byte-identical in all sample formats | sections 7, 8, 12 |
 | 3.8 | RTL-SDR uint8 conversion | Not done | — | — | — |
 | 3.9 | IfResampler output | Not done | — | — | — |
 | 3.10 | SpyServer `convert_iq` | Not done | — | — | — |
@@ -85,13 +85,15 @@ Other work from this review:
 Commits, in order: `2af20fe` (skills), `4a0e83c` (3.4), `ff5df53` (3.7),
 `950a5cd` (3.1 option A and 3.5), `6965bbe` (this report), `95abb7e`
 (CHANGES.md), `55cfc95` (3.2), `0ca3894` (3.3), `f3292a5` (comments),
-`1f1dcec` (documentation and this report), `7fee2f8` (CHANGES.md).
+`1f1dcec` (documentation and this report), `7fee2f8` (CHANGES.md),
+`5f675a3` (this report), `e76b9f5` (3.7, FileSource part).
 
 Tested on: macOS on the M2 Pro (clang); the test files with FileSource in
 FM, AM, NBFM, USB, LSB, CW, and WSPR; an Airspy HF+ Discovery live (FM at
 384 and 768 kHz; AM at 768, 1024, and 1475 kHz; USB, LSB, and CW at
-768 kHz); an ASan/UBSan build (3.4 and 3.7 only); x86_64 under Rosetta 2 for
-`FourthConverterIQ` only.
+768 kHz); FileSource in every supported sample format (the FileSource
+part of 3.7, section 12); an ASan/UBSan build (3.4 and the 3.7 callbacks
+only); x86_64 under Rosetta 2 for `FourthConverterIQ` only.
 
 Not yet tested:
 
@@ -350,6 +352,9 @@ to 0.5 percent of CPU. Similarly, `sfmbase/FileSource.cpp:1391` could call
 `sf_read_float` directly into the output vector and drop the intermediate
 `std::vector<float>`.
 
+Status: the callbacks were changed in `ff5df53` (section 7) and the
+FileSource read in `e76b9f5` (section 12, 2026-12-14).
+
 ### 3.8 RTL-SDR uint8 conversion (low value)
 
 `sfmbase/RtlSdrSource.cpp:522-527` converts offset-binary uint8 to float.
@@ -440,7 +445,8 @@ Status on 2026-12-14: step 1 was done differently: 3.1 option A instead
 of option B (section 9), and 3.2 directly on `dev` (section 11), tested
 with `piano_iqtest.wav` (an FM recording) decoded in USB, LSB, CW, and
 WSPR modes and on the Airspy HF+. Step 2 is done except for the pi4b
-profile. Step 3 is done (section 7).
+profile. Step 3 is done (section 7; the FileSource part of 3.7 in
+section 12).
 
 ## 6. Inconsistencies found between documentation and code
 
@@ -772,3 +778,38 @@ dropped data in any run; audio RMS -18.7 dB (USB, LSB) and -19.9 dB
 
 `cmake --build build` gave no warnings. Not run: a gcc build on Linux,
 and the x86 implementations of `volk_32fc_x2_multiply_32fc`.
+
+## 12. Follow-up: the FileSource part of candidate 3.7 (2026-12-14)
+
+Commit `e76b9f5` changes `FileSource::get_sf_read_float()`
+(`sfmbase/FileSource.cpp`). The function resizes the output
+`IQSampleVector` to the block length, calls `sf_read_float()` on its data
+viewed as a float array ([complex.numbers]), and then resizes the vector
+to the number of samples read. The temporary `std::vector<float>` and the
+per-sample copy loop are removed, which saves one allocation and one copy
+per block. The read count, the `n_read / 2` handling of an odd trailing
+item, the frame counter `m_frames_read`, and the return values are the
+same as before.
+
+Test: FM decodes of `piano_iqtest.wav` (20 s) with the build of `5f675a3`
+and the new build, written with `-F` and compared with `cmp`. The other
+inputs were converted from that file with `sox`. All 12 cases gave
+byte-identical output of the same length (7678176 bytes), with no warning
+or error in the logs:
+
+| input | format |
+|---|---|
+| WAV | FLOAT (the original file), also with `blklen=1027` |
+| WAV | S16, S24, U8 |
+| raw | S8, U8, S16, S24, FLOAT |
+| raw | FLOAT with one extra float at the end; S16 with one extra int16 at the end |
+
+cpp-expert review: no correctness problems or undefined behavior. Two
+differences that the caller cannot observe: on the `false` return (end of
+file or read error) the vector now holds a zero-filled block instead of
+being left unchanged, and `run()` stops without using it; and the
+`resize()` zero-fills each block before the read (one memset per block,
+less work than the removed copy).
+
+`clang-format` passes and the build gives no warnings. Not run: a gcc
+build on Linux.
