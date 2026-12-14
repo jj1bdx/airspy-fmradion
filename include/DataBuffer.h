@@ -259,7 +259,7 @@ private:
   // Both called with m_mutex held.
   void record_push_gap(std::int64_t now_ns) {
     if (m_have_last_push) {
-      const auto gap = static_cast<std::uint64_t>(
+      const std::uint64_t gap = static_cast<std::uint64_t>(
           std::max<std::int64_t>(now_ns - m_last_push_ns, 0));
       m_stats.gap_max_ns = std::max(m_stats.gap_max_ns, gap);
       const std::uint64_t period = m_period_ns.load(std::memory_order_relaxed);
@@ -273,7 +273,7 @@ private:
   }
 
   void record_pull(const Entry &entry, std::int64_t now_ns) {
-    const auto age = static_cast<std::uint64_t>(
+    const std::uint64_t age = static_cast<std::uint64_t>(
         std::max<std::int64_t>(now_ns - entry.push_ns, 0));
     if (!entry.consumer_waiting) {
       m_stats.backlog_count++;

@@ -472,11 +472,18 @@ void AirspySource::run(airspy_device *dev, std::atomic_bool *stop_flag) {
     policy->mark_ready(); // also when the start call failed
   }
 
-  // A stop request comes from the caller's stop flag or from stop().
-  auto stop_requested = [&] {
-    return stop_flag->load() ||
-           (self && (self->m_stop_request.load() || self->thread_failed()));
+  // A stop request comes from the caller's stop flag or from stop(). A local
+  // class instead of a lambda, so that the type has a name; it has the same
+  // access to the private members as run().
+  struct StopCheck {
+    const std::atomic_bool *flag;
+    AirspySource *self;
+    bool operator()() const {
+      return flag->load() ||
+             (self && (self->m_stop_request.load() || self->thread_failed()));
+    }
   };
+  const StopCheck stop_requested{stop_flag, self};
 
   if (rc == AIRSPY_SUCCESS) {
     while (!stop_requested() && (airspy_is_streaming(dev) == AIRSPY_TRUE)) {

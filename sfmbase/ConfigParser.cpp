@@ -112,9 +112,9 @@ void ConfigParser::warn_unknown_keys(
     const ConfigParser::map_type &parsed, std::string_view source,
     std::initializer_list<std::string_view> known) const {
   std::string unknown;
-  for (const auto &[key, value] : parsed) {
-    if (std::find(known.begin(), known.end(), key) == known.end()) {
-      const std::string shown = printable(key);
+  for (const map_type::value_type &entry : parsed) {
+    if (std::find(known.begin(), known.end(), entry.first) == known.end()) {
+      const std::string shown = printable(entry.first);
       unknown += unknown.empty() ? shown : ", " + shown;
     }
   }

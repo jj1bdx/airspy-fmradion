@@ -127,6 +127,16 @@ inline std::uint32_t load_le32(const std::uint8_t *p) {
          (static_cast<std::uint32_t>(p[3]) << 24);
 }
 
+// Read a little-endian signed 24-bit value. Place the 24 bits at the top of a
+// 32-bit word and shift back down, which sign extends (arithmetic shift is
+// defined in C++20).
+inline std::int32_t load_le24_signed(const std::uint8_t *p) {
+  const std::uint32_t u = static_cast<std::uint32_t>(p[0]) |
+                          (static_cast<std::uint32_t>(p[1]) << 8) |
+                          (static_cast<std::uint32_t>(p[2]) << 16);
+  return static_cast<std::int32_t>(u << 8) >> 8;
+}
+
 // Write a little-endian 32-bit value.
 inline void store_le32(std::uint8_t *p, std::uint32_t v) {
   p[0] = static_cast<std::uint8_t>(v);
@@ -347,9 +357,9 @@ inline std::size_t convert_iq(std::uint32_t type, const std::uint8_t *body,
     constexpr T scale = T(1) / T(32768);
     for (std::size_t i = 0; i < count; ++i) {
       const std::uint8_t *p = body + 4 * i;
-      const auto re = static_cast<std::int16_t>(
+      const std::int16_t re = static_cast<std::int16_t>(
           static_cast<std::uint16_t>(p[0] | (p[1] << 8)));
-      const auto im = static_cast<std::int16_t>(
+      const std::int16_t im = static_cast<std::int16_t>(
           static_cast<std::uint16_t>(p[2] | (p[3] << 8)));
       out[i] = IQSample(re * scale, im * scale);
     }
@@ -357,18 +367,10 @@ inline std::size_t convert_iq(std::uint32_t type, const std::uint8_t *body,
   }
   case static_cast<std::uint32_t>(MessageType::IqInt24): {
     constexpr T scale = T(1) / T(8388608);
-    // Place the 24 bits at the top of a 32-bit word and shift back down,
-    // which sign extends (arithmetic shift is defined in C++20).
-    const auto load24 = [](const std::uint8_t *q) {
-      const std::uint32_t u = static_cast<std::uint32_t>(q[0]) |
-                              (static_cast<std::uint32_t>(q[1]) << 8) |
-                              (static_cast<std::uint32_t>(q[2]) << 16);
-      return static_cast<std::int32_t>(u << 8) >> 8;
-    };
     for (std::size_t i = 0; i < count; ++i) {
       const std::uint8_t *p = body + 6 * i;
-      out[i] = IQSample(static_cast<T>(load24(p)) * scale,
-                        static_cast<T>(load24(p + 3)) * scale);
+      out[i] = IQSample(static_cast<T>(load_le24_signed(p)) * scale,
+                        static_cast<T>(load_le24_signed(p + 3)) * scale);
     }
     break;
   }

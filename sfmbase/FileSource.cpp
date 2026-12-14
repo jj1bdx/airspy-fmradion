@@ -74,7 +74,7 @@ bool read_at(int fd, std::uint64_t off, void *dst, std::size_t len,
   if (off > size || len > size - off) {
     return false;
   }
-  auto *p = static_cast<unsigned char *>(dst);
+  unsigned char *p = static_cast<unsigned char *>(dst);
   while (len > 0) {
     const ssize_t n = ::pread(fd, p, len, static_cast<off_t>(off));
     if (n <= 0) {
@@ -1247,11 +1247,12 @@ void FileSource::run() {
   frac_part = std::modf(d_expected, &int_part);
 
   // integer part of expected microseconds per block reading
-  const auto expected = std::chrono::microseconds(long(int_part));
+  const std::chrono::microseconds expected =
+      std::chrono::microseconds(long(int_part));
   // fmt::println(stderr, "{}", expected.count());
 
   // 1 microsecond
-  const auto one_us = std::chrono::microseconds(1);
+  const std::chrono::microseconds one_us = std::chrono::microseconds(1);
 
   // delta for fraction part
   double delta = 0.0;

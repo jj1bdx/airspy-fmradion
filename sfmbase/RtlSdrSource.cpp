@@ -40,6 +40,11 @@ std::atomic<RtlSdrSource *> RtlSdrSource::m_this{nullptr};
 
 namespace {
 
+// Convert a tuner gain in 0.1 dB units to dB.
+double divide_by_ten(int v) {
+  return static_cast<double>(static_cast<double>(v) * 0.1);
+}
+
 // Describe a negative return value of librtlsdr. Most functions return -1 for
 // every failure, and some return a negative libusb error code; the two
 // overlap at -1 (LIBUSB_ERROR_IO), so the text covers both. strerror() is
@@ -110,9 +115,6 @@ RtlSdrSource::RtlSdrSource(int dev_index)
     m_error += ")";
   } else {
     m_gains = get_tuner_gains();
-    const auto divide_by_ten = [](int v) {
-      return static_cast<double>(static_cast<double>(v) * 0.1);
-    };
     m_gainsStr = fmt::format(
         "{:.1f}",
         fmt::join(std::views::transform(m_gains, divide_by_ten), ", "));

@@ -69,9 +69,15 @@ static long mac_ring_frames(double latency_sec, double rate,
 // ignores a failed or short write, and the file would be truncated silently.
 namespace {
 
+// Convert milliseconds to frames at rate, truncated toward zero.
+long ms_to_frames(double ms, unsigned int rate) {
+  return static_cast<long>(ms * rate / 1000.0);
+}
+
 // Return the file size of a regular file, or 0.
 sf_count_t vio_get_filelen(void *user) {
-  const auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  const SndfileOutput::FdSink *sink =
+      static_cast<SndfileOutput::FdSink *>(user);
   struct stat st;
   if (fstat(sink->fd, &st) != 0 || !S_ISREG(st.st_mode)) {
     return 0;
@@ -80,13 +86,15 @@ sf_count_t vio_get_filelen(void *user) {
 }
 
 sf_count_t vio_seek(sf_count_t offset, int whence, void *user) {
-  const auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  const SndfileOutput::FdSink *sink =
+      static_cast<SndfileOutput::FdSink *>(user);
   return static_cast<sf_count_t>(
       lseek(sink->fd, static_cast<off_t>(offset), whence));
 }
 
 sf_count_t vio_read(void *ptr, sf_count_t count, void *user) {
-  const auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  const SndfileOutput::FdSink *sink =
+      static_cast<SndfileOutput::FdSink *>(user);
   for (;;) {
     const ssize_t n = ::read(sink->fd, ptr, static_cast<size_t>(count));
     if (n < 0 && errno == EINTR) {
@@ -99,7 +107,7 @@ sf_count_t vio_read(void *ptr, sf_count_t count, void *user) {
 // Write all of the data. On an error, record the first one and return the
 // number of bytes written.
 sf_count_t vio_write(const void *ptr, sf_count_t count, void *user) {
-  auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  SndfileOutput::FdSink *sink = static_cast<SndfileOutput::FdSink *>(user);
   if (sink->failed) {
     return 0;
   }
@@ -127,7 +135,8 @@ sf_count_t vio_write(const void *ptr, sf_count_t count, void *user) {
 }
 
 sf_count_t vio_tell(void *user) {
-  const auto *sink = static_cast<SndfileOutput::FdSink *>(user);
+  const SndfileOutput::FdSink *sink =
+      static_cast<SndfileOutput::FdSink *>(user);
   return static_cast<sf_count_t>(lseek(sink->fd, 0, SEEK_CUR));
 }
 
@@ -600,11 +609,8 @@ bool PortAudioOutput::prime(long block_frames) {
   // The prefill plus one block must fit in the ring; otherwise the blocking
   // write would only wait for the device to drain it, i.e. stall.
   const long limit = capacity - block_frames;
-  const auto to_frames = [this](double ms) {
-    return static_cast<long>(ms * m_samplerate / 1000.0);
-  };
-  long frames = to_frames(m_prefill_ms);
-  long cap = to_frames(m_adapt_max_ms);
+  long frames = ms_to_frames(m_prefill_ms, m_samplerate);
+  long cap = ms_to_frames(m_adapt_max_ms, m_samplerate);
   const bool prefill_clamped = m_prefill_ms > 0.0 && frames > limit;
   const bool adapt_clamped = m_adapt_max_ms > 0.0 && cap > limit;
   if (prefill_clamped || adapt_clamped) {

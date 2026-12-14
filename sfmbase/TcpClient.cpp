@@ -71,13 +71,13 @@ std::string format_address(const sockaddr *addr, socklen_t addrlen) {
 bool wait_connect(int fd, std::chrono::milliseconds timeout,
                   const std::atomic_bool *cancel, int &err) {
   constexpr std::chrono::milliseconds cancel_slice{100};
-  const auto deadline = Clock::now() + timeout;
+  const Clock::time_point deadline = Clock::now() + timeout;
   for (;;) {
     if (cancel != nullptr && cancel->load()) {
       err = ECANCELED;
       return false;
     }
-    const auto remaining =
+    const std::chrono::milliseconds remaining =
         std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
     const int wait_ms = static_cast<int>(
         std::clamp(remaining, std::chrono::milliseconds(0), cancel_slice)
@@ -234,7 +234,7 @@ int TcpClient::set_receive_buffer(int bytes) {
 TcpClient::Result TcpClient::wait_fd(short events,
                                      std::chrono::milliseconds timeout,
                                      const std::atomic_bool *cancel) {
-  const auto deadline = Clock::now() + timeout;
+  const Clock::time_point deadline = Clock::now() + timeout;
   for (;;) {
     if (m_shutdown.load() || (cancel != nullptr && cancel->load())) {
       return Result::Cancelled;
@@ -244,10 +244,11 @@ TcpClient::Result TcpClient::wait_fd(short events,
       set_error("not connected");
       return Result::Error;
     }
-    const auto remaining =
+    const std::chrono::milliseconds remaining =
         std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
-    const auto slice = std::clamp(remaining, std::chrono::milliseconds(0),
-                                  std::chrono::milliseconds(poll_slice));
+    const std::chrono::milliseconds slice =
+        std::clamp(remaining, std::chrono::milliseconds(0),
+                   std::chrono::milliseconds(poll_slice));
     pollfd pfd{fd, events, 0};
     const int r = ::poll(&pfd, 1, static_cast<int>(slice.count()));
     if (r < 0) {
@@ -283,7 +284,7 @@ TcpClient::Result TcpClient::read_exact(void *dst, std::size_t len,
                                         std::chrono::milliseconds idle_timeout,
                                         Deadline deadline,
                                         const std::atomic_bool *cancel) {
-  auto *out = static_cast<std::uint8_t *>(dst);
+  std::uint8_t *out = static_cast<std::uint8_t *>(dst);
   while (len > 0) {
     // Checked on every pass, so that a stream of arriving data does not
     // delay cancellation.
@@ -314,7 +315,7 @@ TcpClient::Result TcpClient::read_exact(void *dst, std::size_t len,
     const ssize_t r = direct ? ::recv(fd, out, len, 0)
                              : ::recv(fd, m_rxbuf.data(), rx_buffer_size, 0);
     if (r > 0) {
-      const auto got = static_cast<std::size_t>(r);
+      const std::size_t got = static_cast<std::size_t>(r);
       if (direct) {
         out += got;
         len -= got;
@@ -342,7 +343,7 @@ TcpClient::Result TcpClient::read_exact(void *dst, std::size_t len,
       // deadline bounds the whole read.
       std::chrono::milliseconds wait = idle_timeout;
       if (deadline != Deadline::max()) {
-        const auto now = Clock::now();
+        const Clock::time_point now = Clock::now();
         if (now >= deadline) {
           return Result::Timeout;
         }
@@ -386,7 +387,7 @@ TcpClient::Result TcpClient::try_write_all(const void *src, std::size_t len,
 // The write loop; the caller holds m_write_mutex.
 TcpClient::Result TcpClient::write_locked(const void *src, std::size_t len,
                                           std::chrono::milliseconds timeout) {
-  const auto *in = static_cast<const std::uint8_t *>(src);
+  const std::uint8_t *in = static_cast<const std::uint8_t *>(src);
   while (len > 0) {
     if (m_shutdown.load()) {
       return Result::Cancelled;
@@ -398,7 +399,7 @@ TcpClient::Result TcpClient::write_locked(const void *src, std::size_t len,
     }
     const ssize_t r = ::send(fd, in, len, send_flags);
     if (r > 0) {
-      const auto sent = static_cast<std::size_t>(r);
+      const std::size_t sent = static_cast<std::size_t>(r);
       in += sent;
       len -= sent;
       continue;

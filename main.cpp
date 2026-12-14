@@ -1349,7 +1349,8 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
     }
 
     // Decode time starts here, as for the workgroup interval.
-    const auto decode_start = std::chrono::steady_clock::now();
+    const std::chrono::steady_clock::time_point decode_start =
+        std::chrono::steady_clock::now();
 
     // Workgroup interval of the decode work (PortAudio output only); ends
     // before the output write, which may wait for the output ring and is not
@@ -1469,7 +1470,8 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
     // Write samples to output, timed apart from the decode: a file write or
     // a full PortAudio ring blocks here, outside the decode time.
     // Treat a write failure as fatal and exit the main loop cleanly.
-    const auto write_start = std::chrono::steady_clock::now();
+    const std::chrono::steady_clock::time_point write_start =
+        std::chrono::steady_clock::now();
     const bool written = audio_output->write(audiosamples);
     decode_stats.record_write(
         static_cast<std::uint64_t>(

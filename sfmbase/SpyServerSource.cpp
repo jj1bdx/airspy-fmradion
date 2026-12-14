@@ -19,7 +19,9 @@
 #include "SpyServerSource.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <strings.h>
 
 #include <fmt/format.h>
@@ -114,7 +116,7 @@ bool parse_format(const std::string &text, std::uint32_t &format) {
 
 // Return the time left until deadline, at least 1 ms.
 std::chrono::milliseconds time_left(Clock::time_point deadline) {
-  const auto left =
+  const std::chrono::milliseconds left =
       std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
   return std::max(left, std::chrono::milliseconds(1));
 }
@@ -150,7 +152,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
                        {"host", "port", "freq", "srate", "decimation", "format",
                         "gain", "dgain", "ifshift", "blklen", "timeout"});
 
-  if (auto it = m.find("host"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("host");
+      it != m.end()) {
     if (it->second.empty()) {
       m_error = "SpyServer: host= must not be empty";
       return false;
@@ -158,7 +161,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
     s.host = it->second;
   }
 
-  if (auto it = m.find("port"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("port");
+      it != m.end()) {
     int port = 0;
     if (!Utility::parse_int(it->second.c_str(), port) || port < 1 ||
         port > 65535) {
@@ -168,7 +172,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
     s.port = std::to_string(port);
   }
 
-  if (auto it = m.find("freq"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("freq");
+      it != m.end()) {
     int freq = 0;
     if (!Utility::parse_int(it->second.c_str(), freq, true) || freq <= 0) {
       m_error = fmt::format("SpyServer: invalid frequency: {}", it->second);
@@ -177,7 +182,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
     s.frequency = static_cast<std::uint32_t>(freq);
   }
 
-  if (auto it = m.find("srate"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("srate");
+      it != m.end()) {
     if (strcasecmp(it->second.c_str(), "list") == 0) {
       s.srate_list = true;
     } else {
@@ -191,7 +197,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
     }
   }
 
-  if (auto it = m.find("decimation"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("decimation");
+      it != m.end()) {
     int decimation = 0;
     if (!Utility::parse_int(it->second.c_str(), decimation) || decimation < 0 ||
         decimation > 31) {
@@ -202,7 +209,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
     s.decimation = static_cast<std::uint32_t>(decimation);
   }
 
-  if (auto it = m.find("format"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("format");
+      it != m.end()) {
     if (!parse_format(it->second, s.format)) {
       m_error = fmt::format("SpyServer: invalid format: {} (use auto, float, "
                             "int24, int16 or uint8)",
@@ -212,7 +220,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
     s.format_given = (s.format != 0);
   }
 
-  if (auto it = m.find("gain"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("gain");
+      it != m.end()) {
     int gain = 0;
     if (!Utility::parse_int(it->second.c_str(), gain) || gain < 0) {
       m_error = fmt::format("SpyServer: invalid gain: {}", it->second);
@@ -222,7 +231,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
     s.gain = static_cast<std::uint32_t>(gain);
   }
 
-  if (auto it = m.find("blklen"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("blklen");
+      it != m.end()) {
     int blklen = 0;
     if (!Utility::parse_int(it->second.c_str(), blklen, true) || blklen <= 0) {
       m_error = fmt::format("SpyServer: invalid block length: {}", it->second);
@@ -237,7 +247,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
                  "WARNING: SpyServer: dgain= is not implemented; ignored");
   }
 
-  if (auto it = m.find("ifshift"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("ifshift");
+      it != m.end()) {
     const char *v = it->second.c_str();
     if (strcasecmp(v, "auto") == 0) {
       s.ifshift = IfShift::Auto;
@@ -252,7 +263,8 @@ bool SpyServerSource::parse_configuration(const std::string &text,
     }
   }
 
-  if (auto it = m.find("timeout"); it != m.end()) {
+  if (ConfigParser::map_type::const_iterator it = m.find("timeout");
+      it != m.end()) {
     int timeout = 0;
     if (!Utility::parse_int(it->second.c_str(), timeout) || timeout <= 0 ||
         timeout > max_timeout_ms) {
@@ -387,7 +399,7 @@ bool SpyServerSource::configure_session(const Settings &s) {
 }
 
 bool SpyServerSource::handshake(std::chrono::milliseconds timeout) {
-  const auto hello = spyserver::encode_hello();
+  const std::vector<std::uint8_t> hello = spyserver::encode_hello();
   TcpClient::Result r = m_tcp.write_all(hello.data(), hello.size(), timeout);
   if (r != TcpClient::Result::Ok) {
     m_error = "SpyServer: cannot send HELLO: " + result_text(r, m_tcp);
@@ -397,14 +409,15 @@ bool SpyServerSource::handshake(std::chrono::milliseconds timeout) {
   // The server answers with DEVICE_INFO and CLIENT_SYNC; ignore any other
   // message until both have arrived. The deadline also holds for a server
   // that sends a large body slowly.
-  const auto deadline = Clock::now() + timeout;
-  const auto read_by_deadline = [&](std::uint8_t *dst, std::size_t len) {
-    if (Clock::now() >= deadline) {
-      return TcpClient::Result::Timeout;
-    }
-    return m_tcp.read_exact(dst, len, time_left(deadline), deadline,
-                            m_cancel_flag);
-  };
+  const Clock::time_point deadline = Clock::now() + timeout;
+  const std::function<TcpClient::Result(std::uint8_t *, std::size_t)>
+      read_by_deadline = [&](std::uint8_t *dst, std::size_t len) {
+        if (Clock::now() >= deadline) {
+          return TcpClient::Result::Timeout;
+        }
+        return m_tcp.read_exact(dst, len, time_left(deadline), deadline,
+                                m_cancel_flag);
+      };
 
   bool have_info = false;
   bool have_sync = false;
@@ -533,7 +546,7 @@ std::string SpyServerSource::valid_rates() const {
 }
 
 bool SpyServerSource::zero_if_server() const {
-  const auto type = static_cast<DeviceType>(m_info.device_type);
+  const DeviceType type = static_cast<DeviceType>(m_info.device_type);
   if (type == DeviceType::RtlSdr) {
     return true;
   }
@@ -734,7 +747,8 @@ bool SpyServerSource::check_frequency(std::uint32_t frequency) {
 
 bool SpyServerSource::send_setting(Setting setting, std::uint32_t value,
                                    std::chrono::milliseconds timeout) {
-  const auto command = spyserver::encode_setting(setting, value);
+  const std::array<std::uint8_t, spyserver::setting_command_size> command =
+      spyserver::encode_setting(setting, value);
   const TcpClient::Result r =
       m_tcp.write_all(command.data(), command.size(), timeout);
   if (r != TcpClient::Result::Ok) {
@@ -885,12 +899,12 @@ std::string SpyServerSource::no_data_hint(bool got_samples) const {
 }
 
 void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
-  auto last_tick = Clock::now();
+  Clock::time_point last_tick = Clock::now();
   // Time of the last IQ message that carried samples (or of the start of the
   // loop or of settle()). Other messages reset the read timeout in TcpClient
   // but not this one, so a server that sends only PONG, CLIENT_SYNC or empty
   // IQ messages still fails after m_timeout.
-  auto last_samples = Clock::now();
+  Clock::time_point last_samples = Clock::now();
   bool got_samples = false;
   std::uint8_t header[spyserver::message_header_size];
 
@@ -982,7 +996,7 @@ void SpyServerSource::receive_loop(spyserver::ClientSync &prev) {
     }
 
     if (m_producer) {
-      const auto now = Clock::now();
+      const Clock::time_point now = Clock::now();
       if (now - last_tick >= std::chrono::milliseconds(100)) {
         m_producer->tick();
         last_tick = now;
@@ -1002,7 +1016,7 @@ bool SpyServerSource::handle_iq(const spyserver::MessageHeader &h) {
   const std::size_t sample_size = spyserver::iq_sample_size(type);
   const std::size_t count = m_body.size() / sample_size;
   m_iq_messages.fetch_add(1, std::memory_order_relaxed);
-  const auto arrival = Clock::now();
+  const Clock::time_point arrival = Clock::now();
   if (!m_have_first_iq) {
     m_have_first_iq = true;
     m_first_iq = arrival;
@@ -1073,7 +1087,7 @@ bool SpyServerSource::handle_iq(const spyserver::MessageHeader &h) {
   // An empty message carries no samples and is skipped (it would only
   // start the clock or give a reading of 0 Hz).
   if (!m_rate_checked && count > 0) {
-    const auto now = arrival;
+    const Clock::time_point now = arrival;
     if (!m_rate_started) {
       m_rate_started = true;
       m_rate_start = now;
@@ -1188,8 +1202,9 @@ void SpyServerSource::handle_client_sync(const spyserver::ClientSync &sync,
       // same other value does not cause a loop.
       if (sync.iq_center_frequency != prev.iq_center_frequency) {
         ++m_freq_resends;
-        const auto command =
-            spyserver::encode_setting(Setting::IqFrequency, requested);
+        const std::array<std::uint8_t, spyserver::setting_command_size>
+            command =
+                spyserver::encode_setting(Setting::IqFrequency, requested);
         // A short timeout: stop() waits for this write to finish.
         const TcpClient::Result r = m_tcp.write_all(
             command.data(), command.size(),
@@ -1305,7 +1320,7 @@ void SpyServerSource::print_line(const std::string &text) const {
   // max_lines_per_second lines are printed per second; the others are
   // counted and reported by the first line of the next second, or by stop().
   constexpr unsigned max_lines_per_second = 5;
-  const auto now = Clock::now();
+  const Clock::time_point now = Clock::now();
   if (m_print_window_start == Clock::time_point{} ||
       now - m_print_window_start >= std::chrono::seconds(1)) {
     m_print_window_start = now;
@@ -1336,7 +1351,8 @@ bool SpyServerSource::stop() {
     m_producer->check(); // last check while the thread still runs
   }
   // Best effort, and before shutdown(): after it, nothing more is sent.
-  const auto command = spyserver::encode_setting(Setting::StreamingEnabled, 0);
+  const std::array<std::uint8_t, spyserver::setting_command_size> command =
+      spyserver::encode_setting(Setting::StreamingEnabled, 0);
   // try_write_all(): the receive thread may be inside a write (IQ_FREQUENCY
   // resend) for up to a second; do not wait for it, as shutdown() ends it.
   (void)m_tcp.try_write_all(command.data(), command.size(),
