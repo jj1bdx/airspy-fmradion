@@ -1349,9 +1349,8 @@ bool FileSource::get_samples(IQSampleVector *samples) {
   return ret;
 }
 
-// TODO: merge get_s8(), get_u8(), get_s16(), get_s24(),
-//       and get_float()
-//       since the type conversion is doen in sf_read_float() anyway
+// All supported sample formats (S8, U8, S16, S24, and FLOAT) are read by
+// get_sf_read_float(); sf_read_float() converts them to float.
 
 bool FileSource::get_sf_read_float(IQSampleVector *samples) {
   // read a file using sf_read_float() and convert to float32

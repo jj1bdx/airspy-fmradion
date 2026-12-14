@@ -266,9 +266,9 @@ inline void FmDecoder::demod_stereo(const SampleVector &samples_baseband,
   const unsigned int n =
       std::min(samples_baseband.size(), samples_rawstereo.size());
 
-  // libvolk equivalent function of the following loop:
+  // The two calls below compute the following loop:
   // for (unsigned int i = 0; i < n; i++) {
-  //  samples_rawstereo[i] *= 2.0 * samples_baseband[i];
+  //  samples_rawstereo[i] *= 2.0f * samples_baseband[i];
   // }
   volk_32f_x2_multiply_32f(samples_rawstereo.data(), samples_rawstereo.data(),
                            samples_baseband.data(), n);

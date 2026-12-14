@@ -72,7 +72,7 @@ void IfResampler::process(const IQSampleVector &samples_in,
         m_cdspr_im->process(m_samples_in_im.data(), chunk_size, output0_im);
     assert(output_length_re == output_length_im);
 
-    // Copy CDSPReampler24 internal buffers to given output buffer
+    // Copy CDSPResampler internal buffers to given output buffer
     // with type conversion, appending to the output of earlier chunks.
     samples_out.resize(output_total + output_length_re);
     for (size_t i = 0; i < output_length_re; i++) {

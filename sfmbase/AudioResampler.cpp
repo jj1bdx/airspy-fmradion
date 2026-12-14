@@ -61,7 +61,7 @@ void AudioResampler::process(const SampleVector &samples_in,
     const size_t output_length =
         m_cdspr->process(m_input_double.data(), chunk_size, output0);
 
-    // Copy CDSPReampler internal buffer to given system buffer
+    // Copy CDSPResampler internal buffer to given system buffer
     // with type conversion, appending to the output of earlier chunks.
     samples_out.resize(output_total + output_length);
     for (size_t i = 0; i < output_length; i++) {
