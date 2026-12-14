@@ -1368,14 +1368,14 @@ bool FileSource::get_sf_read_float(IQSampleVector *samples) {
     return false;
   }
 
-  // setup vector for reading
-  sf_count_t n_read;
-  sf_count_t sz = static_cast<sf_count_t>(self->m_block_length) * 2;
-  std::vector<float> buf(sz);
-
-  // read float samples
-  // Note: implicit conversion done in sf_read_float()
-  n_read = sf_read_float(self->m_sfp, buf.data(), sz);
+  // Read the interleaved I/Q floats directly into the output vector. The C++
+  // standard allows accessing a std::complex<float> array as a float array of
+  // twice the length. sf_read_float() converts the file's sample format to
+  // float.
+  const sf_count_t frames = self->m_block_length;
+  samples->resize(static_cast<std::size_t>(frames));
+  float *f = reinterpret_cast<float *>(samples->data());
+  const sf_count_t n_read = sf_read_float(self->m_sfp, f, frames * 2);
   if (n_read <= 0) {
     // finish reading.
     return false;
@@ -1383,15 +1383,8 @@ bool FileSource::get_sf_read_float(IQSampleVector *samples) {
 
   self->m_frames_read += static_cast<std::uint64_t>(n_read / 2);
 
-  // setup iqsample
-  samples->resize(n_read / 2);
-
-  // copy to sample
-  for (int i = 0; i < n_read / 2; i++) {
-    float re = buf[2 * i];
-    float im = buf[2 * i + 1];
-    (*samples)[i] = IQSample(re, im);
-  }
+  // Shrink to the samples read; the last block of a file can be short.
+  samples->resize(static_cast<std::size_t>(n_read / 2));
 
   return true;
 }
