@@ -156,3 +156,8 @@ build/
 
 # re-include the build skill (not a build output directory)
 !.claude/skills/build/
+
+# local-only Claude Code settings
+
+.claude/settings.local.json
+CLAUDE.local.md
