@@ -1399,14 +1399,16 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
       if (modtype == ModType::FM) {
         // the minus factor is to show the ppm correction
         // to make and not the one which has already been made
-        ppm_average.feed((fm.get_tuning_offset() / tuner_freq) * -1.0e6);
+        ppm_average.feed(
+            static_cast<float>((fm.get_tuning_offset() / tuner_freq) * -1.0e6));
       } else if (modtype == ModType::NBFM) {
-        ppm_average.feed((nbfm.get_tuning_offset() / tuner_freq) * -1.0e6);
+        ppm_average.feed(static_cast<float>(
+            (nbfm.get_tuning_offset() / tuner_freq) * -1.0e6));
       }
     }
 
     // Add 1e-9 to log10() to prevent generating NaN
-    const float if_level_db = 20 * log10(if_level + 1e-9);
+    const float if_level_db = static_cast<float>(20 * log10(if_level + 1e-9));
 
     // Decode signal from if_samples.
     switch (modtype) {
@@ -1435,7 +1437,7 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
     // One NaN or Inf block must not leave the level non-finite for the rest of
     // the run.
     if (std::isfinite(if_rms)) {
-      if_level = 0.75 * if_level + 0.25 * if_rms;
+      if_level = static_cast<float>(0.75 * if_level + 0.25 * if_rms);
     }
 
     const size_t audiosamples_size = audiosamples.size();
@@ -1452,7 +1454,7 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
     // Measure audio level
     float audio_mean, audio_rms;
     Utility::samples_mean_rms(audiosamples, audio_mean, audio_rms);
-    audio_level = 0.95 * audio_level + 0.05 * audio_rms;
+    audio_level = static_cast<float>(0.95 * audio_level + 0.05 * audio_rms);
 
     // Set nominal audio volume (-6dB) when IF squelch is open,
     // set to zero volume if the squelch is closed.
@@ -1492,7 +1494,7 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
         // Stereo detection display
         // Use a state machine here
         if (modtype == ModType::FM) {
-          const float pilot_level = fm.get_pilot_level();
+          const float pilot_level = static_cast<float>(fm.get_pilot_level());
           pilot_level_average.feed(pilot_level);
           const bool stereo_status = fm.stereo_detected();
           switch (pilot_status) {
@@ -1515,7 +1517,8 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
         // Add 1e-9 to log10() to prevent generating NaN
         status_snapshot.block = block;
         status_snapshot.if_db = if_level_db;
-        status_snapshot.af_db = 20 * log10(audio_level + 1e-9) + 3.01;
+        status_snapshot.af_db =
+            static_cast<float>(20 * log10(audio_level + 1e-9) + 3.01);
 
         switch (modtype) {
         case ModType::FM:
@@ -1533,8 +1536,8 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
         case ModType::WSPR:
           // Statistics without ppm offset.
           // Add 1e-9 to log10() to prevent generating NaN
-          status_snapshot.agc_db =
-              20 * log10(am.get_if_agc_current_gain() + 1e-9);
+          status_snapshot.agc_db = static_cast<float>(
+              20 * log10(am.get_if_agc_current_gain() + 1e-9));
           break;
         }
         status_pending = true;

@@ -27,7 +27,7 @@
 AmDecoder::AmDecoder(const IQSampleCoeff &amfilter_coeff, const ModType mode)
     // Initialize member fields
     : m_amfilter_coeff(amfilter_coeff), m_mode(mode), m_baseband_mean(0),
-      m_baseband_level(0), m_if_rms(0.0)
+      m_baseband_level(0), m_if_rms(0.0f)
 
       // Construct AM narrow filter
       ,
@@ -70,19 +70,19 @@ AmDecoder::AmDecoder(const IQSampleCoeff &amfilter_coeff, const ModType mode)
       // Construct IF AGC
       // Use as AM level compressor, raise the level to one
       ,
-      m_ifagc(1.0,       // initial_gain
-              1000000.0, // max_gain
+      m_ifagc(1.0f,       // initial_gain
+              1000000.0f, // max_gain
               // rate
               ((m_mode == ModType::CW) || (m_mode == ModType::WSPR))
-                  ? 0.0006
+                  ? 0.0006f
                   // default value
-                  : 0.0003,
+                  : 0.0003f,
               // CW only: a hang AGC, so that the noise does not rise in the
               // key-up gaps (see doc/CW_AGC_PLAN_20261212.md).
               // release_rate: 20 dB in about 0.5 s (0.0006: 80 ms)
               (m_mode == ModType::CW)
-                  ? 0.0001
-                  : (m_mode == ModType::WSPR ? 0.0006 : 0.0003),
+                  ? 0.0001f
+                  : (m_mode == ModType::WSPR ? 0.0006f : 0.0003f),
               // hang_samples: 500 ms, longer than the 7-dit word gap at
               // 17 wpm and above; in longer gaps the slow release keeps
               // the noise low
@@ -91,7 +91,7 @@ AmDecoder::AmDecoder(const IQSampleCoeff &amfilter_coeff, const ModType mode)
                   : 0,
               // fast_floor: below -40 dB, rise at the attack rate (startup
               // and recovery from a strong burst)
-              (m_mode == ModType::CW) ? 0.0001 : 0.0)
+              (m_mode == ModType::CW) ? 0.0001f : 0.0f)
 
       // fine tuner for CW pitch shifting (shift up 500Hz)
       // sampling rate: 48kHz
@@ -226,8 +226,10 @@ void AmDecoder::process(const IQSampleVector &samples_in, SampleVector &audio) {
   // the mean is the DC offset).
   float baseband_mean, baseband_rms;
   Utility::samples_mean_rms(m_buf_decoded, baseband_mean, baseband_rms);
-  m_baseband_mean = 0.95 * m_baseband_mean + 0.05 * baseband_mean;
-  m_baseband_level = 0.95 * m_baseband_level + 0.05 * baseband_rms;
+  m_baseband_mean =
+      static_cast<float>(0.95 * m_baseband_mean + 0.05 * baseband_mean);
+  m_baseband_level =
+      static_cast<float>(0.95 * m_baseband_level + 0.05 * baseband_rms);
 
   // Apply deemphasis for AM mode only.
   if (m_mode == ModType::AM) {

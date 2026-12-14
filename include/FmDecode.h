@@ -69,7 +69,9 @@ public:
   bool stereo_detected() const { return m_stereo_detected; }
 
   // Return actual frequency offset in Hz with respect to receiver LO.
-  float get_tuning_offset() const { return m_baseband_mean * freq_dev; }
+  float get_tuning_offset() const {
+    return static_cast<float>(m_baseband_mean * freq_dev);
+  }
 
   // Return RMS baseband signal level (where nominal level is 0.707).
   float get_baseband_level() const { return m_baseband_level; }

@@ -42,8 +42,8 @@ void AfSimpleAgc::process(const SampleVector &samples_in,
 
   for (unsigned int i = 0; i < n; i++) {
     Sample x = samples_in[i];
-    Sample x2 = x * m_current_gain;
-    samples_out[i] = x2 * m_reference;
+    Sample x2 = static_cast<Sample>(x * m_current_gain);
+    samples_out[i] = static_cast<Sample>(x2 * m_reference);
     double z = 1.0 + (m_distortion_rate * (1.0 - (x2 * x2)));
     // Lower limit of z: the first-order Taylor approximation of
     // exp(d * (1 - y^2)) is only valid for small d * |1 - y^2|.

@@ -27,7 +27,7 @@ NbfmDecoder::NbfmDecoder(const IQSampleCoeff &nbfmfilter_coeff,
                          const double freq_dev)
     // Initialize member fields
     : m_nbfmfilter_coeff(nbfmfilter_coeff), m_freq_dev(freq_dev),
-      m_baseband_mean(0), m_baseband_level(0), m_if_rms(0.0)
+      m_baseband_mean(0), m_baseband_level(0), m_if_rms(0.0f)
 
       // Construct NBFM narrow filter
       ,
@@ -43,7 +43,7 @@ NbfmDecoder::NbfmDecoder(const IQSampleCoeff &nbfmfilter_coeff,
 
       // Construct IF AGC
       ,
-      m_ifagc(1.0, 100000.0, 0.0001) {
+      m_ifagc(1.0f, 100000.0f, 0.0001f) {
   // Do nothing
 }
 
@@ -83,8 +83,10 @@ void NbfmDecoder::process(const IQSampleVector &samples_in,
   // Measure baseband level.
   float baseband_mean, baseband_rms;
   Utility::samples_mean_rms(m_buf_decoded, baseband_mean, baseband_rms);
-  m_baseband_mean = 0.95 * m_baseband_mean + 0.05 * baseband_mean;
-  m_baseband_level = 0.95 * m_baseband_level + 0.05 * baseband_rms;
+  m_baseband_mean =
+      static_cast<float>(0.95 * m_baseband_mean + 0.05 * baseband_mean);
+  m_baseband_level =
+      static_cast<float>(0.95 * m_baseband_level + 0.05 * baseband_rms);
 
   // Filter out audio high frequency noise.
   m_audiofilter.process(m_buf_baseband, m_buf_baseband_filtered);

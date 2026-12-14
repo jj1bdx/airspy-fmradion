@@ -47,7 +47,9 @@ public:
   void process(const IQSampleVector &samples_in, SampleVector &audio);
 
   /// Return actual frequency offset in Hz with respect to receiver LO.
-  float get_tuning_offset() const { return m_baseband_mean * m_freq_dev; }
+  float get_tuning_offset() const {
+    return static_cast<float>(m_baseband_mean * m_freq_dev);
+  }
 
   /// Return RMS baseband signal level (where nominal level is 0.707).
   float get_baseband_level() const { return m_baseband_level; }

@@ -35,7 +35,7 @@ FmDecoder::FmDecoder(bool fmfilter_enable, const IQSampleCoeff &fmfilter_coeff,
       m_wait_multipath_blocks(20), m_multipath_rearmed(false),
       m_multipath_stages(multipath_stages), m_stereo_enabled(stereo),
       m_stereo_detected(false), m_baseband_mean(0), m_baseband_level(0),
-      m_if_rms(0.0)
+      m_if_rms(0.0f)
 
       // Construct FM narrow filter
       ,
@@ -74,7 +74,7 @@ FmDecoder::FmDecoder(bool fmfilter_enable, const IQSampleCoeff &fmfilter_coeff,
 
       // Construct IF AGC
       ,
-      m_ifagc(1.0, 100000.0, 0.0001)
+      m_ifagc(1.0f, 100000.0f, 0.0001f)
 
       // Construct multipath filter
       // for 384kHz IF: 288 stages have 288 * 4 + 1 = 1153 taps, spanning
@@ -182,8 +182,10 @@ void FmDecoder::process(const IQSampleVector &samples_in, SampleVector &audio) {
   // Measure baseband level.
   float baseband_mean, baseband_rms;
   Utility::samples_mean_rms(m_buf_decoded, baseband_mean, baseband_rms);
-  m_baseband_mean = 0.95 * m_baseband_mean + 0.05 * baseband_mean;
-  m_baseband_level = 0.95 * m_baseband_level + 0.05 * baseband_rms;
+  m_baseband_mean =
+      static_cast<float>(0.95 * m_baseband_mean + 0.05 * baseband_mean);
+  m_baseband_level =
+      static_cast<float>(0.95 * m_baseband_level + 0.05 * baseband_rms);
 
   // The following function must be executed anyway
   // even if the mono audio resampler output does not come out.
@@ -301,7 +303,7 @@ inline void FmDecoder::stereo_to_left_right(const SampleVector &samples_mono,
     Sample m = samples_mono[i];
     // L-R singal is boosted by 1.017
     // for better separation (suggested by Teruhiko Hayashi)
-    Sample s = 1.017 * samples_stereo[i];
+    Sample s = 1.017f * samples_stereo[i];
     audio[2 * i] = m + s;
     audio[2 * i + 1] = m - s;
   }
@@ -315,8 +317,8 @@ inline void FmDecoder::zero_to_left_right(const SampleVector &samples_mono,
 
   audio.resize(2 * n);
   for (size_t i = 0; i < n; i++) {
-    audio[2 * i] = 0.0;
-    audio[2 * i + 1] = 0.0;
+    audio[2 * i] = 0.0f;
+    audio[2 * i + 1] = 0.0f;
   }
 }
 

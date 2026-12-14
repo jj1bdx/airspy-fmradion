@@ -44,7 +44,7 @@ void FineTuner::set_freq_shift(const int freq_shift) {
                  phase_offset;
     double pcos = cos(phi);
     double psin = sin(phi);
-    m_table[i] = IQSample(pcos, psin);
+    m_table[i] = IQSample(static_cast<float>(pcos), static_cast<float>(psin));
     m_phase_table[i] = phi;
   }
 }

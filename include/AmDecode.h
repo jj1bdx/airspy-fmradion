@@ -51,8 +51,10 @@ public:
   // Return RMS baseband signal level (where nominal level is 0.707).
   double get_baseband_level() const { return m_baseband_level; }
 
-  // Return AF AGC current gain.
-  float get_af_agc_current_gain() const { return m_afagc.get_current_gain(); }
+  // Return AF AGC current gain. No caller at present; kept for measurement.
+  float get_af_agc_current_gain() const {
+    return static_cast<float>(m_afagc.get_current_gain());
+  }
 
   // Return IF AGC current gain.
   float get_if_agc_current_gain() const { return m_ifagc.get_current_gain(); }

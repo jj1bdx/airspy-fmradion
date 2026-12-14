@@ -67,12 +67,6 @@ MultipathFilter::MultipathFilter(unsigned int stages)
                            static_cast<double>(alpha_reference_order),
                        alpha_maximum))
 
-      // mu = alpha_effective / (sum of input state square norm) ~=
-      // alpha_effective / m_filter_order, since abs(input_signal) ~= 1.0 at
-      // reference level 1.0; measured error of mu is nominally +-10% or less.
-      ,
-      m_mu(m_alpha / m_filter_order)
-
       // Initialize coefficient and state vectors with the size.
       // The state ring buffer holds each sample twice (see the header).
       ,
@@ -181,12 +175,15 @@ inline void MultipathFilter::update_coeff(const IQSample result) {
   }
   m_gated_run = 0;
 
-  // Obtain the step size (dymanically computed)
-  // Add offset to prevent division-by-zero error
-  m_mu = m_alpha / (state_mag_sq_sum + 1e-10);
+  // Step size mu = m_alpha / (sum of input state square norm), about
+  // m_alpha / m_filter_order, since abs(input_signal) ~= 1.0 at reference
+  // level 1.0; measured error of mu is nominally +-10% or less. The power gate
+  // above keeps the sum at or above adapt_power_min * m_filter_order, so the
+  // division is never by zero.
+  const float mu = static_cast<float>(m_alpha / state_mag_sq_sum);
 
   // Calculate correlation vector
-  const float factor = error * m_mu;
+  const float factor = static_cast<float>(error * mu);
   const MfCoeff factor_times_result =
       MfCoeff(factor * result.real(), factor * result.imag());
 // Recalculate all coefficients

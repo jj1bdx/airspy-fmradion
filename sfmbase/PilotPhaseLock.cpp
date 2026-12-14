@@ -90,11 +90,11 @@ void PilotPhaseLock::process(const SampleVector &samples_in,
     if (pilot_shift) {
       // Use cos(2*x) to shift phase for pi/4 (90 degrees)
       // cos(2*x) = 2 * cos(x) * cos(x) - 1
-      samples_out[i] = 2 * pcos * pcos - 1;
+      samples_out[i] = static_cast<Sample>(2 * pcos * pcos - 1);
     } else {
       // Proper phase: not shifted
       // sin(2*x) = 2 * sin(x) * cos(x)
-      samples_out[i] = 2 * psin * pcos;
+      samples_out[i] = static_cast<Sample>(2 * psin * pcos);
     }
 
     // Multiply locked tone with input.

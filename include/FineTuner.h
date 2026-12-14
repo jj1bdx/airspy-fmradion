@@ -20,6 +20,8 @@
 #ifndef INCLUDE_FINETUNER_H
 #define INCLUDE_FINETUNER_H
 
+#include <vector>
+
 #include "SoftFM.h"
 
 // Fine tuner which shifts the frequency of an IQ signal by a fixed offset.
@@ -43,7 +45,9 @@ private:
   unsigned int m_index;
   unsigned const int m_table_size;
   IQSampleVector m_table;
-  SampleVector m_phase_table;
+  // Phase of each table entry, kept in double so that set_freq_shift() can
+  // continue the phase without a float rounding error.
+  std::vector<double> m_phase_table;
 };
 
 #endif

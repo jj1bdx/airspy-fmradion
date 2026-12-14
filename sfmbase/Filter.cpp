@@ -153,7 +153,8 @@ double FirstOrderIirFilter::process(double input) {
 // Continuous domain: H(s) = 1 / (1 - s * timeconst)
 // Discrete domain: H(z) = (1 - exp(-1/timeconst)) / (1 - exp(-1/timeconst) / z)
 LowPassFilterRC::LowPassFilterRC(const double timeconst)
-    : m_timeconst(timeconst), m_a1(-std::exp(-1 / m_timeconst)), m_b0(1 + m_a1),
+    : m_timeconst(timeconst),
+      m_a1(static_cast<Sample>(-std::exp(-1 / m_timeconst))), m_b0(1 + m_a1),
       m_filter0(m_b0, 0, m_a1), m_filter1(m_b0, 0, m_a1) {}
 
 // Process samples.
@@ -163,7 +164,7 @@ void LowPassFilterRC::process(const SampleVector &samples_in,
   samples_out.resize(n);
 
   for (unsigned int i = 0; i < n; i++) {
-    samples_out[i] = m_filter0.process(samples_in[i]);
+    samples_out[i] = static_cast<Sample>(m_filter0.process(samples_in[i]));
   }
 }
 
@@ -174,8 +175,9 @@ void LowPassFilterRC::process_interleaved(const SampleVector &samples_in,
   samples_out.resize(n);
 
   for (unsigned int i = 0; (i + 1) < n; i += 2) {
-    samples_out[i] = m_filter0.process(samples_in[i]);
-    samples_out[i + 1] = m_filter1.process(samples_in[i + 1]);
+    samples_out[i] = static_cast<Sample>(m_filter0.process(samples_in[i]));
+    samples_out[i + 1] =
+        static_cast<Sample>(m_filter1.process(samples_in[i + 1]));
   }
 }
 
@@ -185,7 +187,7 @@ void LowPassFilterRC::process_inplace(SampleVector &samples) {
 
   for (unsigned int i = 0; i < n; i++) {
     Sample x = samples[i];
-    samples[i] = m_filter0.process(x);
+    samples[i] = static_cast<Sample>(m_filter0.process(x));
   }
 }
 
@@ -196,8 +198,8 @@ void LowPassFilterRC::process_interleaved_inplace(SampleVector &samples) {
   for (unsigned int i = 0; (i + 1) < n; i += 2) {
     Sample x0 = samples[i];
     Sample x1 = samples[i + 1];
-    samples[i] = m_filter0.process(x0);
-    samples[i + 1] = m_filter1.process(x1);
+    samples[i] = static_cast<Sample>(m_filter0.process(x0));
+    samples[i + 1] = static_cast<Sample>(m_filter1.process(x1));
   }
 }
 
@@ -263,7 +265,8 @@ void HighPassFilterIir::process(const SampleVector &samples_in,
   samples_out.resize(n);
 
   for (unsigned int i = 0; i < n; i++) {
-    samples_out[i] = BiquadIirFilter::process(samples_in[i]);
+    samples_out[i] =
+        static_cast<Sample>(BiquadIirFilter::process(samples_in[i]));
   }
 }
 
@@ -272,7 +275,7 @@ void HighPassFilterIir::process_inplace(SampleVector &samples) {
   unsigned int n = samples.size();
 
   for (unsigned int i = 0; i < n; i++) {
-    Sample y = BiquadIirFilter::process(samples[i]);
+    Sample y = static_cast<Sample>(BiquadIirFilter::process(samples[i]));
     samples[i] = y;
   }
 }

@@ -124,7 +124,6 @@ private:
   const unsigned int m_index_reference_point;
   const unsigned int m_filter_order;
   const double m_alpha;
-  float m_mu;
   MfCoeffVector m_coeff;
   // Ring buffer of 2 * m_filter_order elements holding each input sample
   // twice, so that the newest m_filter_order samples are always readable as
