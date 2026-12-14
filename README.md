@@ -94,8 +94,13 @@ sudo apt-get install cmake pkg-config \
     librtlsdr-dev \
     libsndfile1-dev \
     portaudio19-dev \
-    libvolk2-dev
+    libvolk-dev
 ```
+
+* `libvolk-dev` installs VOLK 3.x (Debian 13: 3.2.0; Ubuntu 24.04: 3.1.2;
+  Ubuntu 26.04: 3.3.0). Older releases name the package `libvolk2-dev`
+  (Debian 12: VOLK 2.5.2; Ubuntu 22.04: 2.5.1, which is not one of the
+  suggested versions). Check the version against [libvolk.md](libvolk.md).
 
 ### macOS
 

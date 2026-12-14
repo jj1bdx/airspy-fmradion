@@ -132,7 +132,7 @@
 
 ## L12, L13 and the DSP informational items
 
-- **L12:** `if_level` is updated only when `std::isfinite(if_rms)`. `rms_level_sample()` documents that it can return NaN or Inf, and uses a `thread_local` scratch vector instead of allocating one per call.
+- **L12:** `if_level` is updated only when `std::isfinite(if_rms)`. `rms_level_sample()` documents that it can return NaN or Inf, and uses a `thread_local` scratch vector instead of allocating one per call. (Changed on 2026-12-14: `rms_level_sample()` now makes one `volk_32f_x2_dot_prod_32f` call and has no scratch vector; see doc/LIBVOLK_OPTIMIZATION_20261213.md section 11.)
 - **L13:** `max_output_power = 1e14f`. The largest legitimate power after the gain is about 2e12 (AM, `max_gain` 1e6, full-scale input), which leaves a factor of 50. The test `!(power <= max_output_power)` also catches NaN.
 - **Unused members removed:**
   - `HighPassFilterIir::m_iirfilter`;

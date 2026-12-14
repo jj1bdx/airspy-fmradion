@@ -3,7 +3,10 @@
 Scope: `main.cpp`, `sfmbase/*.cpp`, `include/*.h` on branch `dev` at
 `56d6ef5`. Not in scope: `r8brain-free-src/`, `fmt/`,
 `cmake-git-version-tracking/`. The review in sections 1 to 6 changed no
-source file; sections 7 to 9 record the changes made after it.
+source file; sections 7, 9, and 11 record the changes made after it, and
+sections 8 and 10 record the tests of those changes. Statements in
+sections 2 and 3 that were found wrong later are marked "corrected
+2026-12-14".
 
 Environment: VOLK 3.3.0 from Homebrew (`/opt/homebrew/Cellar/volk/3.3.0_3`,
 `VOLK_VERSION 30300`), Apple M2 Pro (arm64), Apple clang with
@@ -31,8 +34,10 @@ CPU figures below are estimates, not measurements.
      The result is bit-identical. If the pass is kept, use
      `volk_32f_s32f_multiply_32f` instead (also bit-identical).
   2. Rewrite `FineTuner::process` with `volk_32fc_x2_multiply_32fc` over
-     contiguous segments of the rotation table. This removes a per-sample
-     `__mulsc3` library call that clang does not vectorize.
+     contiguous segments of the rotation table. This replaces a scalar
+     loop that clang does not vectorize (corrected 2026-12-14: the loop
+     calls `__mulsc3` only for NaN results, not for every sample; see
+     3.2).
 - **One accuracy caveat to document.** The `_neon` (32-bit ARM)
   implementation of `volk_32fc_magnitude_32f`, used by the AM envelope
   detector, computes the square root with the `vrsqrteq`/`vrecpeq` estimates
@@ -95,6 +100,13 @@ Relevance of the new kernels to this code:
 | `volk_32fc_magnitude_squared_32f` | `include/Utility.h:114` | `neonv8` |
 | `volk_32f_accumulator_s32f` | `include/Utility.h:115`, `:133` | `neonv8` |
 
+This table shows the code at `56d6ef5`. Since then, `include/Utility.h`
+uses `volk_32f_s32f_multiply_32f` in `adjust_gain()` (section 9), and
+`rms_level_sample()` uses `volk_32f_x2_dot_prod_32f` instead of
+`volk_32fc_magnitude_squared_32f` and `volk_32f_accumulator_s32f`
+(section 11). `sfmbase/FineTuner.cpp` uses `volk_32fc_x2_multiply_32fc`
+(section 11).
+
 No better kernel exists for any of these. Notes from the 3.3.0 headers:
 
 - **`volk_32fc_magnitude_32f`**: see the caveat in the summary. The `_neon`
@@ -141,7 +153,7 @@ Ranked by expected benefit.
 | # | Location | Proposed change | Numerics | Verdict |
 |---|---|---|---|---|
 | 1 | `sfmbase/FmDecode.cpp:275`, `include/Utility.h:141` | Fold ×2 into `PilotPhaseLock`, or `volk_32f_s32f_multiply_32f` | bit-identical | Recommended |
-| 2 | `sfmbase/FineTuner.cpp:49` | `volk_32fc_x2_multiply_32fc` per table segment | bit-identical for finite input | Recommended |
+| 2 | `sfmbase/FineTuner.cpp:49` | `volk_32fc_x2_multiply_32fc` per table segment | ≤ 1 ULP (corrected 2026-12-14, section 11) | Recommended |
 | 3 | `include/Utility.h:107` | `volk_32f_x2_dot_prod_32f` on the float view of the IQ data | summation order only | Possible, modest |
 | 4 | `include/FourthConverterIQ.h:45` | none; period-4 loop restructure | bit-identical | Possible, not VOLK |
 | 5 | `main.cpp:1458`, `sfmbase/NbfmDecode.cpp:94` | `volk_32f_s32f_multiply_32f` | ≤ 1 ULP (NBFM gain) | Low value |
@@ -209,6 +221,17 @@ while (done < n) {
   `__mulsc3` applies the C Annex G recovery rules. The USB, LSB, and WSPR
   paths run the IF AGC before the fine tuner and the AGC zeroes non-finite
   samples, so this difference does not reach the fine tuner in those modes.
+- Corrected 2026-12-14: both statements in the previous item are wrong.
+  The Homebrew libvolk computes the products with fused multiply-add in
+  its `generic`, `neon`, and `neonv8` implementations, so finite results
+  can differ by 1 ULP (section 11). In `AmDecoder::process` the IF AGC
+  runs after the fine tuners (`sfmbase/AmDecode.cpp`), and `main.cpp`
+  passes the IF samples to it without a NaN check, so non-finite source
+  samples do reach the fine tuner. The first item of this list is also
+  wrong: the old loop does not call `__mulsc3` for every sample. Clang
+  (arm64 and x86_64) inlines `ac - bd` and `ad + bc` without fused
+  multiply-add and calls `__mulsc3` only when both results are NaN. This
+  conditional call keeps the loop scalar.
 - Used only in USB, LSB, CW, and WSPR modes, at 48 kHz, in blocks of about
   128 to 700 samples. The saving is about 0.1 percent of CPU.
 - `volk_32fc_s32fc_x2_rotator2_32fc` could generate the tone directly, but it
@@ -386,6 +409,30 @@ always returns true was also corrected; the code returns `!m_fs4_shift`.
    `sfmbase/AudioResampler.cpp` ("CDSPReampler") misspell the r8brain class
    names `CDSPResampler24` and `CDSPResampler`.
 
+Items 3 to 7 were fixed on 2026-12-14:
+
+- Item 3: the comment now says that the two calls together compute
+  `samples_rawstereo[i] *= 2.0f * samples_baseband[i]`.
+- Item 4: the TODO is replaced by a comment saying that all supported
+  formats are read by `get_sf_read_float()`, which the code already does.
+- Item 5: `README.md` lists `libvolk-dev`, with the VOLK versions of
+  Debian 13, Ubuntu 24.04, and Ubuntu 26.04, and names `libvolk2-dev` for
+  older releases (from packages.debian.org and packages.ubuntu.com on
+  2026-12-14).
+- Item 6: `libvolk.md` has a section on the `neon` precision of
+  `volk_32fc_magnitude_32f`, the old pi4b profile, and how to edit
+  `~/.volk/volk_config`. The pi4b profile itself was not regenerated;
+  no Raspberry Pi 4B was available.
+- Item 7 (corrected 2026-12-14): `IfResampler` uses `r8b::CDSPResampler`,
+  not `CDSPResampler24` (`include/IfResampler.h`), so both comments now
+  say "CDSPResampler".
+
+Found later (2026-12-14) and fixed in this report: the claims in
+section 3.2 about the AGC order, `__mulsc3`, and bit-identity, and the
+outdated kernel list of section 2. `doc/FIXES_CODEREVIEW_20261213.md`
+(item L12) still described the removed `thread_local` buffer; a dated
+note was added there.
+
 ## 7. Follow-up: candidates 3.4 and 3.7 implemented
 
 - `include/FourthConverterIQ.h`: `process()` handles up to 3 samples to reach
@@ -556,3 +603,112 @@ run on a live device; the changed code does not depend on the source.
 Caveat: on 32-bit ARM, NEON flushes subnormal results to zero. If a
 32-bit ARM profile selects `u_neon` for this kernel, results below about
 1e-38 become 0. This has no audible effect.
+
+## 10. Device test of the committed build (2026-12-14)
+
+The `dev` build at `95abb7e` (all changes of sections 7 and 9) was run on
+the Airspy HF+ Discovery, 30 s per run, `-v`, FLOAT WAV output, `-E100`
+for FM. No old binary was run for comparison.
+
+| mode | IF rate | IF mode | IF level | result | audio RMS | SDR dropped samples | queue dropped blocks |
+|---|---|---|---|---|---|---|---|
+| FM 82.5 MHz | 384 kHz | low IF | -14.0 dB | stereo locked, -0.33 ppm | -19.7 dB | 0 | 0 |
+| FM 82.5 MHz | 768 kHz | zero IF, Fs/4 shift | -14.3 dB | stereo locked, -0.36 ppm | -19.8 dB | 0 | 0 |
+| AM 810 kHz | 768 kHz | zero IF, Fs/4 shift | -33.1 dB | AGC +33.1 dB | -18.1 dB | 0 | 0 |
+| AM 810 kHz | 1024 kHz | zero IF, Fs/4 shift | -34.4 dB | AGC +33.4 dB | -18.3 dB | 0 | 0 |
+
+- All four runs use the `memcpy` callback. The three zero-IF runs also use
+  `FourthConverterIQ`.
+- This is the first live run of the `adjust_gain()` change of section 9.
+  In FM stereo it scales the 38 kHz product by 2.0. The L-R signal of
+  the recordings was -19.2 dB RMS (384 kHz) and -19.8 dB RMS (768 kHz),
+  about the level of the total audio, so the stereo channels are
+  decoded at full scale.
+- Decode time per block: mean 2.2 ms at 384 kHz and 1.3 ms at 768 kHz
+  (FM), 0.1 ms (AM), the same as in section 7. Push gaps above 1.5 times
+  the block period: 0 (FM 384 kHz), 5 (FM 768 kHz), 5 (AM 768 kHz), and 34
+  (AM 1024 kHz), with no dropped data; sections 7 and 8 reported similar counts
+  for both binaries.
+- The IF levels are 3 to 6 dB higher and the AM AGC gain about 6 dB lower
+  than on 2026-12-13, probably because of reception conditions.
+- NBFM was not run live; no NBFM station was available to tune to.
+
+## 11. Follow-up: candidates 3.2 and 3.3 implemented (2026-12-14)
+
+- `sfmbase/FineTuner.cpp`: `process()` calls `volk_32fc_x2_multiply_32fc`
+  once per contiguous table segment: from `m_index` to the end of the
+  table, then from the start of the table as often as needed. The
+  table index after the call equals `(m_index + n) % table_size`, as
+  before. All callers (`sfmbase/AmDecode.cpp`) pass separate input and
+  output vectors; in-place use is not supported.
+- `include/Utility.h`: `rms_level_sample()` calls
+  `volk_32f_x2_dot_prod_32f` once over the samples read as an array of
+  `2 * n` floats. The `thread_local` scratch buffer, and the allocation
+  it made on the first and on each larger block, are gone.
+
+Numerics, measured with a standalone test (not in the repository)
+against the old code built with the project flags (unfused, see the
+correction in 3.2), M2 Pro, Homebrew VOLK 3.3.0:
+
+- Fine tuner, about 3.6 million samples per implementation, table size
+  480, shifts 5, 15, and -15, random block sizes 0 to 800, and inputs
+  with Inf, NaN, ±0, and subnormal values:
+
+  | implementation | finite inputs that differ | largest error / \|y\| | finite/non-finite changes |
+  |---|---|---|---|
+  | `generic` | about 40 % | 1.19e-07 | 0 |
+  | `neon` (selected by the M2 Pro profile) | about 40 % | 1.19e-07 | 0 |
+  | `neonv8` | about 40 % | 1.19e-07 | 0 |
+  | `u_orc` | 0 | 0 | 0 |
+
+  A per-sample check showed why: `generic` and `neon` in this libvolk
+  build compute `fma(a.re, b.re, -(a.im * b.im))`, `neonv8` computes
+  `fma(-a.im, b.im, a.re * b.re)`, and only `u_orc` computes the
+  unfused `a.re * b.re - a.im * b.im` of the old code. The x86
+  implementations `avx2_fma` (fused) and `sse3`/`avx` (unfused) were not
+  run. With Inf or NaN input, the output can differ in which parts are
+  Inf or NaN, but it stays non-finite.
+  The SSB or CW filter after the fine tuner spreads it, and
+  `IfSimpleAgc` zeroes non-finite samples, as before.
+- RMS, 5000 blocks with levels from 1e-6 to 1e6, NaN, Inf, and a sum
+  that overflows: 58 % bit-identical, largest relative difference
+  2.96e-07 (summation order). NaN, Inf, and overflow give a non-finite
+  result in both versions, so the `std::isfinite` test in `main.cpp`
+  behaves as before.
+
+Microbenchmark (M2 Pro, `-O3 -ftree-vectorize`, VOLK dispatcher, both
+versions reusing their buffers), ns per sample:
+
+| block size | fine tuner old | fine tuner new | RMS old | RMS new |
+|---|---|---|---|---|
+| 128 | 0.92 | 0.32 | 0.21 | 0.16 |
+| 700 | 0.93 | 0.31 | 0.22 | 0.16 |
+| 4096 | 0.93 | 0.30 | 0.21 | 0.15 |
+
+Decoding with FileSource, FLOAT WAV, binaries built before (`95abb7e`)
+and after the change; `piano_iqtest.wav` was decoded without and with
+`zero_offset`. No dropped blocks in any run.
+
+| mode | files | result |
+|---|---|---|
+| FM | `piano_iqtest.wav`, `joakfm-…-iq.wav`, `interfm-…-iq.wav` | byte-identical |
+| AM | `piano_iqtest.wav` | byte-identical |
+| NBFM | `piano_iqtest.wav` | byte-identical |
+| USB | `piano_iqtest.wav` | differs: difference peak -131.4 to -135.0 dB, RMS -156.2 to -159.1 dB (signal RMS -18.9 to -19.3 dB) |
+| LSB | `piano_iqtest.wav` | differs: difference peak -132.5 to -135.0 dB, RMS -157.0 to -159.2 dB (signal RMS -18.9 to -19.3 dB) |
+| CW | `piano_iqtest.wav` | differs: difference peak -142.6 to -144.5 dB, RMS -170.2 to -172.7 dB (signal RMS -25.2 to -26.3 dB) |
+| WSPR | `piano_iqtest.wav` | differs: difference peak -135.7 to -138.5 dB, RMS -154.6 to -157.9 dB (signal RMS -19.2 to -19.3 dB) |
+
+- FM, AM, and NBFM run `rms_level_sample()` but not the fine tuner. The
+  RMS value only feeds the IF level display, the squelch test, and (FM)
+  the multipath filter re-arm test, so their audio did not change.
+- USB, LSB, CW, and WSPR run the fine tuner, so their audio differs at
+  the 1 ULP level described above.
+
+Device test: Airspy HF+ Discovery, 810 kHz (the AM station), 768 kHz
+(zero IF), 20 s per mode with the new binary: USB, LSB, and CW. No
+dropped data in any run; audio RMS -18.7 dB (USB, LSB) and -19.9 dB
+(CW); decode time per block 0.3 ms.
+
+`cmake --build build` gave no warnings. Not run: a gcc build on Linux,
+and the x86 implementations of `volk_32fc_x2_multiply_32fc`.

@@ -39,6 +39,27 @@ cp ./volk_config ~/.volk/
 
 See `doc/volk_config_data` for the example `volk_config` files.
 
+## ARM: precision of `volk_32fc_magnitude_32f`
+
+The `neon` implementation of `volk_32fc_magnitude_32f` computes the square
+root from the NEON reciprocal square root and reciprocal estimate
+instructions (`vrsqrteq_f32` and `vrecpeq_f32`), without a refinement step.
+The result has about 8 bits of precision. airspy-fmradion uses this kernel
+for the AM envelope detector. The `neonv8` implementation (64-bit ARM) uses
+`vsqrtq_f32` and is accurate.
+
+Check the `volk_32fc_magnitude_32f` line of `~/.volk/volk_config`. If it
+selects `neon`, change both entries to `generic` (or to `neonv8` on 64-bit
+ARM), for example:
+
+```
+volk_32fc_magnitude_32f neonv8 neonv8
+```
+
+`doc/volk_config_data/volk_config.pi4b.txt` was generated in 2019, has no
+`neonv8` entries, and selects `neon` for this kernel.
+Regenerate the profile with VOLK 3.3.0 on a 64-bit OS instead of copying it.
+
 ## For your own build of libvolk
 
 See `jj1bdx-dev` branch of [jj1bdx fork of libvolk](https://github.com/jj1bdx/libvolk).
