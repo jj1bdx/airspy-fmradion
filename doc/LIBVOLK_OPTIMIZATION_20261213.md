@@ -6,7 +6,8 @@ Scope: `main.cpp`, `sfmbase/*.cpp`, `include/*.h` on branch `dev` at
 source file; sections 7, 9, and 11 record the changes made after it, and
 sections 8 and 10 record the tests of those changes. Statements in
 sections 2 and 3 that were found wrong later are marked "corrected
-2026-12-14".
+2026-12-14". The section "Implementation status" after the summary lists
+what has been implemented and tested.
 
 Environment: VOLK 3.3.0 from Homebrew (`/opt/homebrew/Cellar/volk/3.3.0_3`,
 `VOLK_VERSION 30300`), Apple M2 Pro (arm64), Apple clang with
@@ -50,6 +51,59 @@ CPU figures below are estimates, not measurements.
   10 MS/s) are the highest-rate loops that are neither VOLK calls nor
   vectorized. No VOLK kernel fits them. A period-4 loop restructure and
   `std::memcpy` respectively would be exact.
+
+## Implementation status (2026-12-14)
+
+All commits below are on `dev` after `56d6ef5`. As of 2026-12-14 they are
+not pushed.
+
+| # | Candidate | Status | Commit | Measured result | Details |
+|---|---|---|---|---|---|
+| 3.1 | Stereo `adjust_gain(…, 2.0)` | Option A done; option B (fold ×2 into `PilotPhaseLock`) not done | `950a5cd` | FM output byte-identical | section 9 |
+| 3.2 | `FineTuner::process` | Done | `55cfc95` | about 3x faster; USB/LSB/CW/WSPR output differs by ≤ 1 ULP (-131 dB peak or less) | section 11 |
+| 3.3 | `Utility::rms_level_sample` | Done | `0ca3894` | about 1.4x faster; audio output unchanged | section 11 |
+| 3.4 | `FourthConverterIQ::process` | Done | `4a0e83c` | bit-identical; 3.9x to 4.8x faster in a microbenchmark; about 1 % less user CPU in an FM file decode | sections 7, 8 |
+| 3.5 | `adjust_gain` at 48 kHz | Done (same change as 3.1 option A) | `950a5cd` | squelch path byte-identical; NBFM ≤ 1 ULP (-144.5 dB peak) | section 9 |
+| 3.6 | PortAudio clamp | Not done | — | — | — |
+| 3.7 | Airspy and Airspy HF+ callbacks | Done with `std::memcpy`; the FileSource `sf_read_float` change not done | `ff5df53` | bit-identical (same byte count) | sections 7, 8 |
+| 3.8 | RTL-SDR uint8 conversion | Not done | — | — | — |
+| 3.9 | IfResampler output | Not done | — | — | — |
+| 3.10 | SpyServer `convert_iq` | Not done | — | — | — |
+| 3.11 | AudioResampler conversions | Not done | — | — | — |
+| 3.12 | Not suitable | Not to be done | — | — | — |
+
+Other work from this review:
+
+- The `neon` `volk_32fc_magnitude_32f` caveat is in `libvolk.md`
+  (`1f1dcec`). `doc/volk_config_data/volk_config.pi4b.txt` was not
+  regenerated (no Raspberry Pi 4B available).
+- All seven inconsistencies of section 6 are fixed: items 1 and 2 in
+  `2af20fe`, items 3, 4, and 7 in `f3292a5`, items 5 and 6 in `1f1dcec`.
+- `CHANGES.md` entries: "dev 20261213" (`95abb7e`) and "dev 20261214"
+  (`7fee2f8`).
+
+Commits, in order: `2af20fe` (skills), `4a0e83c` (3.4), `ff5df53` (3.7),
+`950a5cd` (3.1 option A and 3.5), `6965bbe` (this report), `95abb7e`
+(CHANGES.md), `55cfc95` (3.2), `0ca3894` (3.3), `f3292a5` (comments),
+`1f1dcec` (documentation and this report), `7fee2f8` (CHANGES.md).
+
+Tested on: macOS on the M2 Pro (clang); the test files with FileSource in
+FM, AM, NBFM, USB, LSB, CW, and WSPR; an Airspy HF+ Discovery live (FM at
+384 and 768 kHz; AM at 768, 1024, and 1475 kHz; USB, LSB, and CW at
+768 kHz); an ASan/UBSan build (3.4 and 3.7 only); x86_64 under Rosetta 2 for
+`FourthConverterIQ` only.
+
+Not yet tested:
+
+- a gcc build on Linux (x86_64 and aarch64);
+- RTL-SDR;
+- Airspy R2 or Mini (the `AirspySource` callback of `ff5df53` has not
+  run);
+- SpyServer with the Fs/4 shift;
+- a one-hour run;
+- NBFM on a live signal;
+- the x86 implementations of `volk_32fc_x2_multiply_32fc` (`sse3`, `avx`,
+  `avx2_fma`).
 
 ## 1. VOLK 3.3.0 release facts
 
@@ -381,6 +435,12 @@ clang already vectorizes both loops.
    Raspberry Pi 4B is available.
 3. Optionally, apply the non-VOLK fixes 3.4 and 3.7, which cover the
    highest-rate loops that are still scalar.
+
+Status on 2026-12-14: step 1 was done differently: 3.1 option A instead
+of option B (section 9), and 3.2 directly on `dev` (section 11), tested
+with `piano_iqtest.wav` (an FM recording) decoded in USB, LSB, CW, and
+WSPR modes and on the Airspy HF+. Step 2 is done except for the pi4b
+profile. Step 3 is done (section 7).
 
 ## 6. Inconsistencies found between documentation and code
 
