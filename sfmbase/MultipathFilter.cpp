@@ -28,6 +28,14 @@
 // Institute of Television Engineers of Japan, Vol. 39, No. 3, pp. 228-234
 // (1985). https://doi.org/10.3169/itej1978.39.228
 
+// Per-tap step size (improved proportionate NLMS, IPNLMS):
+// [3] J. Benesty and S. L. Gay, "An improved PNLMS algorithm," in Proc. IEEE
+// International Conference on Acoustics, Speech, and Signal Processing
+// (ICASSP '02), vol. 2, pp. II-1881-II-1884, May 2002.
+// doi: 10.1109/ICASSP.2002.5744994
+// [3] is for (non-blind) echo cancellation; applying the IPNLMS gains to the
+// CMA gradient is an extension made for this filter.
+
 #include <algorithm>
 #include <cassert>
 #include <climits>
@@ -59,9 +67,9 @@ MultipathFilter::MultipathFilter(unsigned int stages)
       ,
       m_filter_order((m_stages * 4) + 1)
 
-      // Scale alpha with the filter order to hold the per-tap rate mu =
-      // alpha_effective / m_filter_order at its reference value; clamped (alpha
-      // = 1.0 diverges). See doc/MULTIPATH_FILTER_DESIGN_20260724.md §15.
+      // Scale alpha with the filter order, which holds the step of a uniformly
+      // weighted tap at its reference value; clamped (alpha = 1.0 diverges).
+      // See doc/MULTIPATH_FILTER_DESIGN_20260724.md §15.
       ,
       m_alpha(std::min(alpha * static_cast<double>(m_filter_order) /
                            static_cast<double>(alpha_reference_order),
@@ -70,8 +78,11 @@ MultipathFilter::MultipathFilter(unsigned int stages)
       // Initialize coefficient and state vectors with the size.
       // The state ring buffer holds each sample twice (see the header).
       ,
-      m_coeff(m_filter_order), m_state(m_filter_order * 2), m_window(nullptr),
-      m_state_pos(0), m_state_power(0), m_resync_cnt(0), m_gated_run(0),
+      m_coeff(m_filter_order), m_gain(m_filter_order),
+      m_coeff_mag(m_filter_order), m_window_mag_sq(m_filter_order),
+      m_gain_times_window(m_filter_order), m_state(m_filter_order * 2),
+      m_window(nullptr), m_state_pos(0), m_state_power(0), m_resync_cnt(0),
+      m_gated_run(0),
       // Initialize calculation error value.
       m_error(0) {
 
@@ -105,6 +116,11 @@ void MultipathFilter::resync_state_power() {
 }
 
 void MultipathFilter::initialize_coefficients() {
+  // Uniform IPNLMS gains until the first update (only get_gains() reads them).
+  for (unsigned int i = 0; i < m_filter_order; i++) {
+    m_gain[i] = 1.0f / static_cast<float>(m_filter_order - 1);
+  }
+  m_gain[m_index_reference_point] = 0;
   for (unsigned int i = 0; i < m_index_reference_point; i++) {
     m_coeff[i] = MfCoeff(0, 0);
   }
@@ -140,7 +156,7 @@ inline IQSample MultipathFilter::single_process(const IQSample filter_input) {
   return output;
 }
 
-// Update coefficients by complex LMS/CMA method.
+// Update coefficients by complex CMA with IPNLMS per-tap step sizes.
 inline void MultipathFilter::update_coeff(const IQSample result) {
 
   // Input instant envelope
@@ -148,9 +164,9 @@ inline void MultipathFilter::update_coeff(const IQSample result) {
   // error = [desired signal] - [filter output]
   const double error = if_target_level - env;
 
-  // Normalized LMS (NLMS) processing. The square norm of the input window is
-  // kept incrementally in single_process() and recomputed exactly every
-  // resync_interval updates to bound rounding drift.
+  // Window power for the adaptation gate below. The square norm of the input
+  // window is kept incrementally in single_process() and recomputed exactly
+  // every resync_interval updates to bound rounding drift.
   if (++m_resync_cnt >= resync_interval) {
     m_resync_cnt = 0;
     resync_state_power();
@@ -175,21 +191,70 @@ inline void MultipathFilter::update_coeff(const IQSample result) {
   }
   m_gated_run = 0;
 
-  // Step size mu = m_alpha / (sum of input state square norm), about
-  // m_alpha / m_filter_order, since abs(input_signal) ~= 1.0 at reference
-  // level 1.0; measured error of mu is nominally +-10% or less. The power gate
-  // above keeps the sum at or above adapt_power_min * m_filter_order, so the
-  // division is never by zero.
-  const float mu = static_cast<float>(m_alpha / state_mag_sq_sum);
+  // IPNLMS gains, over the m_filter_order - 1 non-reference taps:
+  //   g_i = (1 - beta) / (2 (N - 1)) + (1 + beta) |w_i| / (2 ||w||_1 + eps)
+  // The pinned reference tap (|w| = 1) is excluded from ||w||_1 and gets
+  // g = 0. The gains sum to 1 (slightly less with eps), so that with
+  // beta = -1 the update below is the NLMS one, except that the reference
+  // sample is not part of the normalizer.
+  // VOLK calculation, equivalent to:
+  // for (unsigned int i = 0; i < m_filter_order; i++) {
+  //   m_coeff_mag[i] = std::abs(m_coeff[i]);
+  // }
+  volk_32fc_magnitude_32f(m_coeff_mag.data(), m_coeff.data(), m_filter_order);
+  float coeff_l1 = 0;
+  volk_32f_accumulator_s32f(&coeff_l1, m_coeff_mag.data(), m_filter_order);
+  coeff_l1 = std::max(0.0f, coeff_l1 - m_coeff_mag[m_index_reference_point]);
+  const float gain_uniform = static_cast<float>(
+      (1.0 - ipnlms_beta) / (2.0 * static_cast<double>(m_filter_order - 1)));
+  const float gain_proportional = static_cast<float>(1.0 + ipnlms_beta) /
+                                  (2.0f * coeff_l1 + ipnlms_epsilon);
+  // Plain loop: one pass, vectorized by the compiler, instead of two VOLK
+  // calls (scalar multiply and scalar add).
+  for (unsigned int i = 0; i < m_filter_order; i++) {
+    m_gain[i] = gain_uniform + gain_proportional * m_coeff_mag[i];
+  }
+  m_gain[m_index_reference_point] = 0;
+
+  // Normalization: sum(g_i * |x_i|^2). The gains change on every update, so
+  // this cannot be kept incrementally like m_state_power.
+  // VOLK calculation, equivalent to:
+  // for (unsigned int i = 0; i < m_filter_order; i++) {
+  //   gain_weighted_power += m_gain[i] * std::norm(m_window[i]);
+  // }
+  volk_32fc_magnitude_squared_32f(m_window_mag_sq.data(), m_window,
+                                  m_filter_order);
+  float gain_weighted_power = 0;
+  volk_32f_x2_dot_prod_32f(&gain_weighted_power, m_gain.data(),
+                           m_window_mag_sq.data(), m_filter_order);
+  // The power gate above keeps sum(|x_i|^2) >= adapt_power_min *
+  // m_filter_order and every non-reference gain >= gain_uniform for
+  // beta < 1, so this is positive except for a window which is zero at all
+  // the non-reference taps; skip the coefficient update then, but still
+  // record the error for get_error().
+  if (!(gain_weighted_power > 0.0f)) {
+    m_error = error;
+    return;
+  }
+
+  // Step size mu = m_alpha / sum(g_i * |x_i|^2), about m_alpha since
+  // abs(input_signal) ~= 1.0 at reference level 1.0 and the gains sum to
+  // about 1.
+  const float mu = static_cast<float>(m_alpha / gain_weighted_power);
 
   // Calculate correlation vector
   const float factor = static_cast<float>(error * mu);
   const MfCoeff factor_times_result =
       MfCoeff(factor * result.real(), factor * result.imag());
+
+  // g_i * x_i; g_i is real, so conj(g_i * x_i) = g_i * conj(x_i) and the
+  // existing multiply-conjugate-add kernel applies the per-tap step.
+  volk_32fc_32f_multiply_32fc(m_gain_times_window.data(), m_window,
+                              m_gain.data(), m_filter_order);
 // Recalculate all coefficients
 // VOLK calculation, equivalent to:
 // for (unsigned int i = 0; i < m_filter_order; i++) {
-//  m_coeff[i] += factor_times_result * std::conj(m_window[i]);
+//  m_coeff[i] += factor_times_result * m_gain[i] * std::conj(m_window[i]);
 // }
 // Note: always check if the result and the source vectors can overlap!
 // For volk_32fc_x2_s32fc_multiply_conjugate_add_32fc(),
@@ -198,14 +263,14 @@ inline void MultipathFilter::update_coeff(const IQSample result) {
 // handled in the following if-else-endif clause.
 #if VOLK_VERSION < 030100
   // Before 3.1.0
-  volk_32fc_x2_s32fc_multiply_conjugate_add_32fc(m_coeff.data(), m_coeff.data(),
-                                                 m_window, factor_times_result,
-                                                 m_filter_order);
+  volk_32fc_x2_s32fc_multiply_conjugate_add_32fc(
+      m_coeff.data(), m_coeff.data(), m_gain_times_window.data(),
+      factor_times_result, m_filter_order);
 #else
   // 3.1.0 and later (version inclusive)
   volk_32fc_x2_s32fc_multiply_conjugate_add2_32fc(
-      m_coeff.data(), m_coeff.data(), m_window, &factor_times_result,
-      m_filter_order);
+      m_coeff.data(), m_coeff.data(), m_gain_times_window.data(),
+      &factor_times_result, m_filter_order);
 #endif // VOLK_VERSION
   // Set the middle (position 0) coefficient to 1+0j (unity)
   m_coeff[m_index_reference_point] = MfCoeff(1, 0);
@@ -225,8 +290,9 @@ bool MultipathFilter::process(const IQSampleVector &samples_in,
     config_reported = true;
     fmt::println(
         stderr,
-        "FM multipath filter configuration: filter_order: {}, alpha: {:.4g}",
-        m_filter_order, m_alpha);
+        "FM multipath filter configuration: filter_order: {}, alpha: {:.4g}, "
+        "IPNLMS beta: {:.4g}",
+        m_filter_order, m_alpha, ipnlms_beta);
   }
 #endif // DEBUG_MULTIPATH_FILTER
   const unsigned int n = samples_in.size();

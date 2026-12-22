@@ -26,8 +26,11 @@
 using MfCoeff = std::complex<float>;
 // MfCoeffVector = IQSampleVector with VOLK aligned allocator
 using MfCoeffVector = volk::vector<MfCoeff>;
+// Real-valued per-tap vectors (IPNLMS gains and work buffers)
+using MfGainVector = volk::vector<float>;
 
-// Multipath equalizer FIR filter.
+// Multipath equalizer FIR filter, adapted by the constant modulus algorithm
+// (CMA) with the improved proportionate NLMS (IPNLMS) per-tap step size.
 
 class MultipathFilter {
 public:
@@ -35,10 +38,17 @@ public:
   // reference level of 1.0.
   static constexpr double if_target_level = 1.0;
 
-  // NLMS step numerator at the reference order: mu = alpha / sum(|state|^2) ~
-  // alpha / order (IF AGC keeps |state| ~ 1), so alpha scales with the order.
+  // Step numerator at the reference order. With the IPNLMS gains g_i (sum just
+  // below 1), mu = alpha / sum(g_i * |state_i|^2) ~ alpha (IF AGC keeps
+  // |state| ~ 1), and the step of tap i is mu * g_i. With uniform gains this is
+  // the NLMS step alpha / sum(|state|^2), except that the reference sample is
+  // not part of the sum. alpha scales with the order.
   // Normalized CMA: the NLMS 0 < alpha < 2 bound does NOT apply; alpha = 1.0
   // diverges. See doc/MULTIPATH_FILTER_DESIGN_20260724.md §15.
+  // 0.1 was chosen by post-discriminator SNR on the synthetic two-ray
+  // channels (method of §17): with IPNLMS, 0.1 to 0.2 differ by 0.1 dB on
+  // average, and 0.2 is up to 1 dB worse on the non-minimum-phase channel.
+  // 0.4 at order 145 misconverged in simulation with both NLMS and IPNLMS.
 #ifndef MF_ALPHA
 #define MF_ALPHA 0.1
 #endif
@@ -48,11 +58,31 @@ public:
   static constexpr unsigned int alpha_reference_order = 145;
 
   // Upper bound on the scaled alpha, kept well below the measured divergence
-  // point of 1.0. Binds from stages ~= 181 upward.
+  // point of 1.0. Binds from stages 181 upward (from 91 with alpha = 0.2).
 #ifndef MF_ALPHA_MAX
 #define MF_ALPHA_MAX 0.5
 #endif
   static constexpr double alpha_maximum = MF_ALPHA_MAX;
+
+  // IPNLMS proportionality parameter, -1 <= beta < 1.
+  // beta = -1: uniform gains; NLMS, except that the reference sample is not
+  // part of the normalizer.
+  // beta = 0: half of the step spread uniformly, half in proportion to |w_i|.
+  // Larger beta concentrates the step on the large taps (sparse echoes).
+  // Reference: J. Benesty and S. L. Gay, "An improved PNLMS algorithm," Proc.
+  // IEEE ICASSP 2002, pp. II-1881-II-1884, doi:10.1109/ICASSP.2002.5744994
+#ifndef MF_IPNLMS_BETA
+#define MF_IPNLMS_BETA 0.0
+#endif
+  static constexpr double ipnlms_beta = MF_IPNLMS_BETA;
+  static_assert(ipnlms_beta >= -1.0 && ipnlms_beta < 1.0,
+                "MF_IPNLMS_BETA must be in [-1, 1)");
+
+  // Regularization of the L1 norm in the IPNLMS gain denominator, so that the
+  // gains stay finite while all the non-reference taps are still zero (after
+  // initialize_coefficients()). Small against the L1 norm of a converged
+  // filter (~0.5 or more for a -6 dB echo).
+  static constexpr float ipnlms_epsilon = 1e-3f;
 
   // Number of coefficient updates between exact recomputations of the
   // incrementally-maintained state power sum.
@@ -104,6 +134,11 @@ public:
   // Obtain the internal filter coefficient.
   const MfCoeffVector &get_coefficients() const { return m_coeff; }
 
+  // Obtain the IPNLMS per-tap gains of the latest coefficient update (sum just
+  // below 1 because of ipnlms_epsilon; the reference tap is 0). Not changed by
+  // reset_state() or by updates skipped by the power gate.
+  const MfGainVector &get_gains() const { return m_gain; }
+
   // Note: there is no get_reference_level(). The reference tap is pinned to
   // 1+0j at the end of every update, so such an accessor could only ever
   // return 1.0. If the constraint is ever softened, add it back.
@@ -125,6 +160,13 @@ private:
   const unsigned int m_filter_order;
   const double m_alpha;
   MfCoeffVector m_coeff;
+  // IPNLMS per-tap gains g_i, recomputed on every coefficient update.
+  MfGainVector m_gain;
+  // Work buffers for update_coeff(), allocated once: |w_i|, |x_i|^2, and
+  // g_i * x_i.
+  MfGainVector m_coeff_mag;
+  MfGainVector m_window_mag_sq;
+  MfCoeffVector m_gain_times_window;
   // Ring buffer of 2 * m_filter_order elements holding each input sample
   // twice, so that the newest m_filter_order samples are always readable as
   // one contiguous span (m_window) without shifting the whole vector.

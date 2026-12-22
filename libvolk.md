@@ -45,7 +45,8 @@ The `neon` implementation of `volk_32fc_magnitude_32f` computes the square
 root from the NEON reciprocal square root and reciprocal estimate
 instructions (`vrsqrteq_f32` and `vrecpeq_f32`), without a refinement step.
 The result has about 8 bits of precision. airspy-fmradion uses this kernel
-for the AM envelope detector. The `neonv8` implementation (64-bit ARM) uses
+for the AM envelope detector and for the tap magnitudes of the FM multipath
+filter (IPNLMS gains). The `neonv8` implementation (64-bit ARM) uses
 `vsqrtq_f32` and is accurate.
 
 Check the `volk_32fc_magnitude_32f` line of `~/.volk/volk_config`. If it

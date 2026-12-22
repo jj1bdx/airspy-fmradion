@@ -215,7 +215,7 @@ CMake also prints a warning at configure time when a submodule is not at its pin
 
 ### FM multipath filter
 
-* A blind constant-modulus (CMA) multipath filter with Normalized LMS step normalization can be enabled after IF AGC
+* A blind constant-modulus (CMA) multipath filter with an improved proportionate NLMS (IPNLMS) per-tap step size can be enabled after IF AGC
 * IF sample stages is defined by `-E` options
 * Each stage adds 4 taps spanning 10.4 microseconds, allocated 3:1 before/after the reference point
 * **Size `-E` to the echo delay spread. More stages is not safer.** Taps beyond the delay spread carry no signal, add gradient noise, and slow the per-tap adaptation rate. Measured against a synthesized channel with a 3 microsecond echo, `-E200` decodes 6.9 dB *worse* than switching the filter off, while the optimum for that channel is around `-E12`; for an 8 microsecond echo the optimum moves up to `-E36`. On shallow echoes the filter is a net loss at any setting
