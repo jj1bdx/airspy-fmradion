@@ -3,6 +3,12 @@
 Work on `include/MultipathFilter.h` / `sfmbase/MultipathFilter.cpp`, July 2026.
 Branch `dev-multipath-exp`.
 
+**Note (2026-12-22):** this document describes the filter adapted by
+normalized LMS (NLMS). Since commit `93c72fb` on branch `dev-ipnlms`, the
+filter uses the improved proportionate NLMS (IPNLMS) step size; see
+doc/IPNLMS\_20261222.md. The default α stays 0.1, and the measurement
+method of §17 and §18 was used to confirm it.
+
 ---
 
 ## Executive summary
