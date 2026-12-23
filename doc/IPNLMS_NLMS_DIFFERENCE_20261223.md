@@ -4,9 +4,9 @@ Date: 2026-12-23
 
 This note summarizes the differences between the normalized LMS (NLMS),
 proportionate NLMS (PNLMS) and improved PNLMS (IPNLMS) algorithms, based on
-the papers in `work/related-pdfs/` (list at the end). The last sections map
-the algorithms to `MultipathFilter` in airspy-fmradion and explain why the
-variable step size NLMS of [7] is not directly relevant to it.
+the papers listed at the end. The last sections map the algorithms to
+`MultipathFilter` in airspy-fmradion and explain why the variable step size
+NLMS of [7] is not directly relevant to it.
 
 ## Summary
 
