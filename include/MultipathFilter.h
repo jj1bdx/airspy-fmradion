@@ -46,8 +46,9 @@ public:
   // Normalized CMA: the NLMS 0 < alpha < 2 bound does NOT apply; alpha = 1.0
   // diverges. See doc/MULTIPATH_FILTER_DESIGN_20260724.md §15.
   // 0.1 was chosen by post-discriminator SNR on the synthetic two-ray
-  // channels (method of §17): with IPNLMS, 0.1 to 0.2 differ by 0.1 dB on
-  // average, and 0.2 is up to 1 dB worse on the non-minimum-phase channel.
+  // channels; see doc/IPNLMS_20261222.md, "Choice of α". With IPNLMS,
+  // 0.1 to 0.2 differ by 0.1 dB on average, and 0.2 is up to 1 dB worse on
+  // the non-minimum-phase channel.
   // 0.4 at order 145 misconverged in simulation with both NLMS and IPNLMS.
 #ifndef MF_ALPHA
 #define MF_ALPHA 0.1
