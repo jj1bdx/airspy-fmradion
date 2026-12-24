@@ -77,6 +77,8 @@ Mean I is scaled to equal the pilot amplitude. The gap between the two threshold
 
 The unlock threshold was 0.5 in the simulation and was lowered to 0.3 on 2026-12-24, before any fading test. All simulated results in this memo, including the unlock times under R4 and in Verification, were measured with 0.5 and have not been remeasured with 0.3. A lower threshold can make unlocking slower.
 
+The lock threshold C > 0.7 corresponds to a pilot-to-noise ratio of +3.7 dB in the 550 Hz band, and the unlock threshold C ≤ 0.3 to −3.7 dB. On a weak off-air stereo station (76.5 MHz, 2026-12-24, carrier-to-noise ratio about 9.6 dB with another station 100 kHz below), the pilot was about −2.7 dB above the noise in this band, so the detector locked only briefly and decoded the station almost entirely in mono. The old level-based detector reported stereo 99.3% of the time, with the same pilot level as on an empty channel. The station is too weak to be listened to in stereo, so mono is the intended result, and the lock threshold stays at 0.7.
+
 ### Parameters
 
 | Constant | Value | Purpose |
@@ -209,7 +211,7 @@ Fading is the main untested risk, because it could push C below the 0.3 unlock t
 Before merging:
 
 - [x] Run on `piano_iqtest.wav` and confirm continuous lock (2026-12-24: one lock, no loss, with `c_off` = 0.5 and 0.3)
-- [ ] Run on a recording with multipath or fading, and log the lowest `coherence()` (2026-12-24: four off-air stations received with an Airspy HF+, 120 s each, stayed locked with a lowest C of 0.558, but no fade of 6 dB or more occurred)
+- [ ] Run on a recording with multipath or fading, and log the lowest `coherence()` (2026-12-24: four off-air stations received with an Airspy HF+, 120 s each, stayed locked with a lowest C of 0.558, but no fade of 6 dB or more occurred; a fifth, weak station at 76.5 MHz had no fade either, and stayed mostly in mono, as intended; see "Lock rule")
 - [x] Run on an empty channel through the real IF filter, and confirm no lock (2026-12-24: 97.0 MHz with an Airspy HF+, 120 s: no lock, highest C 0.113; the old detector was locked 98.0% of the time. The noise was impulsive local interference, not Gaussian noise)
 - [ ] Run on a mono station, and confirm no lock (2026-12-24: an unmodulated 100 MHz carrier from a GPSDO gave no lock in 120 s, highest C 0.119, but the old detector did not lock on it either; a weak or noisy mono signal is still to be tested)
 - [ ] Confirm that PPS events stop on signal loss and restart after relock (passed in a synthetic test with 2048-sample blocks; not yet run on a recording)
