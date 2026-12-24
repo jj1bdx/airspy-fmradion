@@ -37,13 +37,8 @@ PilotPhaseLock::PilotPhaseLock(double freq)
     : // Set min/max locking frequencies.
       m_minfreq((freq - bandwidth_pll) * 2.0 * M_PI),
       m_maxfreq((freq + bandwidth_pll) * 2.0 * M_PI),
-      // Set valid signal threshold.
       // Initialize frequency and phase.
-      m_freq(freq * 2.0 * M_PI), m_phase(0),
-      // Lock decision (settling) time: 0.2 second (for 30Hz bandwidth)
-      m_pilot_level(0),
-      m_lock_delay(static_cast<unsigned int>(6.0 / bandwidth_pll)),
-      m_lock_cnt(0),
+      m_freq(freq * 2.0 * M_PI), m_phase(0), m_pilot_level(0),
       // Initialize PPS generator.
       m_pilot_periods(0), m_pps_cnt(0), m_sample_cnt(0), m_pps_events(0),
       // In-loop phasor LPF: 2nd-order all-pole IIR (real corners ~40/188 Hz),
@@ -67,7 +62,7 @@ void PilotPhaseLock::process(const SampleVector &samples_in,
 
   samples_out.resize(n);
 
-  const bool was_locked = (m_lock_cnt >= m_lock_delay);
+  const bool was_locked = locked();
   m_pps_events.clear();
 
   if (n > 0) {
@@ -101,6 +96,9 @@ void PilotPhaseLock::process(const SampleVector &samples_in,
     const double x = samples_in[i];
     const double phasor_i = psin * x;
     const double phasor_q = pcos * x;
+
+    // Feed the lock detector. It only reads the PLL signals.
+    m_lock_detector.push(psin, pcos, x);
 
     // Run IQ phase error through biquad LPFs once.
     const double new_phasor_i = m_biquad_phasor_i1.process(phasor_i);
@@ -157,17 +155,8 @@ void PilotPhaseLock::process(const SampleVector &samples_in,
     }
   }
 
-  // Update lock status.
-  if (2 * m_pilot_level > minsignal) {
-    if (m_lock_cnt < m_lock_delay) {
-      m_lock_cnt += n;
-    }
-  } else {
-    m_lock_cnt = 0;
-  }
-
   // Drop PPS events when pilot not locked.
-  if (m_lock_cnt < m_lock_delay) {
+  if (!locked()) {
     m_pilot_periods = 0;
     m_pps_cnt = 0;
     m_pps_events.clear();

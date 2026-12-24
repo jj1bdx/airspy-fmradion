@@ -21,6 +21,7 @@
 #define INCLUDE_PILOTPHASELOCK_H
 
 #include "Filter.h"
+#include "PilotLockDetector.h"
 #include "SoftFM.h"
 
 // Phase-locked loop for stereo pilot.
@@ -33,8 +34,6 @@ public:
   static constexpr double sample_rate_if = 384000;
   // Bandwidth (30Hz) relative to sample frequency.
   static constexpr double bandwidth_pll = 30 / sample_rate_if;
-  // Minimum pilot amplitude (lowered to prevent accidental unlocking)
-  static constexpr double minsignal = 0.001;
 
   // Timestamp event produced once every 19000 pilot periods.
   struct PpsEvent {
@@ -53,8 +52,9 @@ public:
   void process(const SampleVector &samples_in, SampleVector &samples_out,
                bool pilot_shift);
 
-  // Return true if the phase-locked loop is locked.
-  bool locked() const { return m_lock_cnt >= m_lock_delay; }
+  // Return true if the phase-locked loop is locked, as decided by the
+  // coherence-based pilot lock detector.
+  bool locked() const { return m_lock_detector.locked(); }
 
   // Return detected amplitude of pilot signal.
   double get_pilot_level() const { return 2 * m_pilot_level; }
@@ -79,8 +79,7 @@ private:
   const double m_minfreq, m_maxfreq;
   double m_freq, m_phase;
   double m_pilot_level;
-  const unsigned int m_lock_delay;
-  unsigned int m_lock_cnt;
+  PilotLockDetector m_lock_detector;
   unsigned int m_pilot_periods;
   std::uint64_t m_pps_cnt;
   std::uint64_t m_sample_cnt;
