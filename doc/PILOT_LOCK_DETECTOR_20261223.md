@@ -146,7 +146,7 @@ m_lock_detector.push(psin, pcos, x);
 3. Remove the `m_lock_cnt` update, together with `m_lock_cnt`, `m_lock_delay` and `minsignal`.
 4. Change the PPS reset condition to `if (!locked())`.
 
-These steps were applied on 2026-12-24. `get_pilot_level()` and the 38 kHz output stay as they are. `PilotLockDetector` also provides `coherence()` for logging and `snr()` for a possible stereo/mono decision, and `PilotPhaseLock` and `FmDecoder` pass them on as `get_pilot_coherence()` and `get_pilot_snr()`. The FM status line shows `C=` after the pilot level, for example `Pilot= 0.103847:C= 0.9996`: the lowest coherence read at the end of each block since the previous status line. The accessors return the latest value, which is updated every 1 ms, so a dip shorter than one block can still be missed; catching it would need a running minimum in the detector. `snr()` is not shown.
+These steps were applied on 2026-12-24. `get_pilot_level()` and the 38 kHz output stay as they are. `PilotLockDetector` also provides `coherence()` for logging and `snr()` for a possible stereo/mono decision, and `PilotPhaseLock` and `FmDecoder` pass them on as `get_pilot_coherence()` and `get_pilot_snr()`. Both return the latest value, which is updated every 1 ms. The detector also keeps the lowest coherence at its 1 ms rate, read with `coherence_min()` and restarted with `reset_coherence_min()`; `PilotPhaseLock` and `FmDecoder` pass these on as `get_pilot_coherence_min()` and `reset_pilot_coherence_min()`. The FM status line shows `C=` after the pilot level, for example `Pilot= 0.103847:C= 0.9996`: `main.cpp` reads the lowest coherence and restarts it at each status update, so a dip within a block is shown regardless of the block length. With `-M` (stereo disabled) the pilot PLL does not run and `C=` shows 0. `snr()` is not shown.
 
 ## Verification
 
@@ -263,6 +263,9 @@ public:
     m_mean_i += alpha * (signal_i - m_mean_i);
     m_power += alpha * (signal_i * signal_i + signal_q * signal_q - m_power);
     const double c = coherence();
+    if (c < m_coherence_min) {
+      m_coherence_min = c;
+    }
     if (m_locked) {
       m_locked = c > c_off && m_mean_i > 0.5 * min_level;
     } else {
@@ -280,12 +283,18 @@ public:
     return c < 1 ? c / (1 - c) : 1e12;
   }
   inline bool locked() const { return m_locked; }
+  // Lowest coherence since the last reset_coherence_min(); 1 if no update.
+  // Only one reader (the status line) should reset it.
+  inline double coherence_min() const { return m_coherence_min; }
+  // Start a new interval for coherence_min().
+  inline void reset_coherence_min() { m_coherence_min = 1.0; }
 
 private:
   int m_n = 0;
   double m_i[3] = {}, m_q[3] = {};
   double m_ci1 = 0, m_ci2 = 0, m_cq1 = 0, m_cq2 = 0;
   double m_mean_i = 0, m_power = 0;
+  double m_coherence_min = 1.0;
   bool m_locked = false;
 };
 ```
