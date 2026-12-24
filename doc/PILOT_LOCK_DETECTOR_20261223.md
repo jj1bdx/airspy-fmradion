@@ -6,7 +6,7 @@
 
 The 19 kHz pilot lock decision in [airspy-fmradion](https://github.com/jj1bdx/airspy-fmradion) should use the phase coherence of the pilot, not its level. In simulation, the old level-based detector reported stereo 98% of the time on noise alone. The coherence-based detector never did, and it locked onto real pilots in about 71 ms instead of 203 ms.
 
-Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", the `piano_iqtest.wav` run, the empty-channel test and the CPU load measurement are done, and the fading, mono and PPS tests are partly done; see the list for what is still open, and "Off-air tests" and "Off-air PPS test" for the results with an Airspy HF+. The PLL loop itself does not change.
+Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", the `piano_iqtest.wav` run, the empty-channel test and the CPU load measurement are done, and the fading, mono and PPS tests are partly done; see the list for what is still open, "Off-air tests" and "Off-air PPS test" for the results with an Airspy HF+, and "CPU usage test" for the CPU load. The PLL loop itself does not change.
 
 ## Problem
 
@@ -607,6 +607,105 @@ A lost or repeated block does not change a PPS interval by the length of the blo
 
 The recordings were deleted after the analysis.
 
+## CPU usage test
+
+On 2026-12-24, the CPU usage of the coherence-based pilot lock detector (`74a6604`, the same code as `d1f15f4`) was compared with that of the old level-based detector (`0a0a94e`). Both builds decoded the three off-air FM station recordings in `test-files/`, in stereo and with `-M` (mono), three times each.
+
+- **Stereo:** the new build retired 7.7 to 8.3% more instructions than the old one: 42 to 45 instructions per 384 kHz input sample. Its user CPU time was 5.9 to 7.9% higher: 10 to 14 ns per sample, or 0.40 to 0.54% of one CPU core.
+- **Mono (`-M`), the control:** the pilot PLL does not run, so the detector does not either. The two builds differed by −0.8 to +0.5% in instructions and −0.9 to +0.6% in user CPU time, which is the noise of the measurement.
+- In stereo, the user CPU time of the whole decoder was 6.8 to 6.9% of one core with the old build and 7.2 to 7.4% with the new one.
+- The decode time per block, as reported by the decoder, was 0.4 ms in stereo for both builds (0.1 ms resolution), against a block period of 5.3 ms.
+- The added user CPU time per sample is about 5 to 7 times the 2 ns per sample of the earlier isolated benchmark. The cause was not determined. The benchmark ran the detector alone in a tight loop; here it runs inside the PLL loop, in processes that macOS may place on performance or efficiency cores.
+
+### Setup
+
+| Item | Value |
+| --- | --- |
+| Computer | Apple M2 Pro (6 performance and 4 efficiency cores), macOS (Darwin 27.3.0) |
+| Old build | `0a0a94e`, built in a scratch worktree with the same CMake configuration as the new build (no build type) |
+| New build | `74a6604` |
+| Compiler flags | Identical in both builds: `-Wall -std=c++20 -Wextra -O3 -ftree-vectorize ...` |
+| Decoding | `-m fm -t filesource -c filename=test-files/<file>,format=FLOAT,srate=384000,freq=<Hz> -R /dev/null`, with and without `-M` |
+| Measurement | `/usr/bin/time -l`: user and system CPU time, instructions retired, cycles elapsed; and the decoder's own `Summary: decode` line |
+
+The recordings:
+
+| Tag | File | Length | `freq` given |
+| --- | --- | --- | --- |
+| 89.7 | `AirSpy_20260727_125800Z_89700kHz_IQ.wav` | 200 s | 89700000 |
+| InterFM | `interfm-20260724102822z-iq.wav` | 100 s | 89700000 |
+| JOAK-FM | `joakfm-20260715045930z-iq.wav` | 60 s | 82500000 |
+
+All three are 384 kHz float32 IQ WAV files, so the IF rate is 384 kHz and no IF decimation is done. `freq` is used only for display.
+
+Method:
+
+- Each repeat ran all 12 decodes (3 files × 2 builds × stereo and mono) at the same time, so the two builds ran under the same load. Three repeats were run, one after another.
+- The file source paces decoding in real time, so each decode takes as long as its recording. CPU usage is therefore given as CPU time per second of signal and per input sample, not as decoding speed.
+- The status line was left on (no `-q`), because `-q` also suppresses the decoder's summary lines. It costs the same in both builds.
+- The multipath filter (`-E`) was not used. The IPNLMS changes to `MultipathFilter` between the two commits therefore do not run in this test. The remaining code differences are the detector in `PilotPhaseLock` and the `C=` status field.
+
+#### Repeat 1 was left out
+
+In repeat 1, every run of the new build had 3807 to 15185 voluntary context switches, about 75 per second of signal, and 0.2 to 0.9 s more system time than in repeats 2 and 3. The old build had at most 4 in the same repeat, and both builds had at most 57 in repeats 2 and 3. The mono runs of the new build were affected too, so the cause is not the detector. It may have been reading the recordings for the first time since they were last in the file cache, but this was not verified (`/usr/bin/time` reported no block input operations for any run). Repeat 1 also raised the instruction count of the new build's mono runs by 5 to 7%, which shows that instructions retired include work done in the kernel. The results below use repeats 2 and 3. With all three repeats, the stereo differences are 8.4 to 9.0% in instructions and 5.0 to 5.9% in user CPU time.
+
+### Results
+
+Means of repeats 2 and 3. "Per sample" divides by the number of input samples at 384 kHz (76.8, 38.4 and 23.04 million).
+
+#### Instructions retired
+
+| | Old (G) | New (G) | Difference | Per sample |
+| --- | --- | --- | --- | --- |
+| 89.7, stereo | 41.810 | 45.279 | +8.30% | +45.2 |
+| InterFM, stereo | 20.972 | 22.713 | +8.30% | +45.3 |
+| JOAK-FM, stereo | 12.724 | 13.701 | +7.68% | +42.4 |
+| 89.7, mono | 15.847 | 15.867 | +0.13% | +0.3 |
+| InterFM, mono | 7.978 | 8.017 | +0.49% | +1.0 |
+| JOAK-FM, mono | 4.887 | 4.849 | −0.79% | −1.7 |
+
+#### User CPU time
+
+| | Old (s) | New (s) | Difference | Per sample (ns) | Share of one core |
+| --- | --- | --- | --- | --- | --- |
+| 89.7, stereo | 13.56 | 14.36 | +5.90% | +10.4 | +0.40% |
+| InterFM, stereo | 6.86 | 7.28 | +6.12% | +10.9 | +0.42% |
+| JOAK-FM, stereo | 4.09 | 4.42 | +7.94% | +14.1 | +0.54% |
+| 89.7, mono | 4.51 | 4.54 | +0.55% | +0.3 | +0.01% |
+| InterFM, mono | 2.29 | 2.27 | −0.87% | −0.5 | −0.02% |
+| JOAK-FM, mono | 1.37 | 1.38 | +0.36% | +0.2 | +0.01% |
+
+`/usr/bin/time` gives CPU times to 0.01 s, so the shorter recordings have the larger relative error. Between repeats, the user time of one build on one file varied by up to 0.38 s (JOAK-FM, stereo, new: 4.61 and 4.23 s).
+
+Cycles elapsed rose by 8.6 to 22.8 cycles per sample in stereo, and changed by −8.4 to +3.6 cycles per sample in mono. Cycles varied more between repeats than instructions did, so they are not used for the conclusions.
+
+System time was 0.40 to 1.79 s per run in repeats 2 and 3 and showed no consistent difference between the builds.
+
+#### Decoder timing
+
+The decoder's summary line gave a mean decode time per block of 0.4 ms in stereo and 0.1 ms in mono for both builds, against a block period of 5.3 ms (2048 samples). The resolution is 0.1 ms, so the difference between the builds does not show. Over all three repeats, the largest decode time of a block was 2.8 to 80.1 ms in stereo and 0.9 to 31.0 ms in mono. Blocks over the period occurred in both builds and in both modes (0 to 8 per run), with 12 decodes running at once, so they are not attributed to the detector. No run dropped a block or a sample.
+
+#### Runs alone
+
+To check the effect of running 12 decodes at once, the JOAK-FM stereo decode was run twice more with only the old and new build running:
+
+| Run | Old user (s) | New user (s) | Old instructions (G) | New instructions (G) |
+| --- | --- | --- | --- | --- |
+| 1 | 4.00 | 4.21 | 12.717 | 13.861 |
+| 2 | 4.07 | 4.31 | 12.647 | 13.694 |
+
+The differences are +0.23 s of user time (9.8 ns per sample) and +1.10 G instructions (47.6 per sample), close to the results of the concurrent runs.
+
+### What the test shows and does not show
+
+- The added CPU load of the detector in the running decoder is about 45 instructions and 10 to 14 ns of user CPU time per input sample at 384 kHz, or about 0.4 to 0.5% of one core of an M2 Pro. The user CPU time of the whole decoder (stereo, no multipath filter) rises from 6.8 to 6.9% of one core to 7.2 to 7.4%.
+- In mono (`-M`), the two builds use the same CPU time, as expected.
+- The added time per sample is larger than the 2 ns of the isolated benchmark. Which core type the decoder ran on was not recorded, and the detector was not profiled inside the PLL loop, so the difference is not explained.
+- Only one computer (Apple M2 Pro, arm64) was tested. x86-64 and Linux were not tested.
+- The multipath filter (`-E`) was not used. With it, the decoder uses more CPU time, so the detector's share would be smaller.
+
+The run outputs were deleted after the analysis.
+
 ## Alternatives considered
 
 Coherence was chosen because it needs no absolute noise calibration and works with the existing PLL.
@@ -634,7 +733,7 @@ Before merging:
 - [x] Run on an empty channel through the real IF filter, and confirm no lock (2026-12-24: 97.0 MHz with an Airspy HF+, 120 s: no lock, highest C 0.113; the old detector was locked 98.0% of the time. The noise was impulsive local interference, not Gaussian noise)
 - [ ] Run on a mono station, and confirm no lock (2026-12-24: an unmodulated 100 MHz carrier from a GPSDO gave no lock in 120 s, highest C 0.119, but the old detector did not lock on it either; a weak or noisy mono signal is still to be tested)
 - [ ] Confirm that PPS events stop on signal loss and restart after relock (passed in a synthetic test with 2048-sample blocks. 2026-12-24, off-air with an Airspy HF+: on 82.5 MHz both detectors wrote the same PPS intervals, with the new one's events 133 ms earlier; on the weak 76.5 MHz station the new detector wrote no PPS events, while the old one restarted the count after each of its 6 relocks. The new detector did not lose lock during a PPS run, so its stop and restart is not yet confirmed on a real signal; see "Off-air PPS test")
-- [x] Measure the added CPU load (about 2 ns per sample in an isolated benchmark on arm64. 2026-12-24, in the running decoder on an Apple M2 Pro, with the three off-air recordings in `test-files/` decoded by this detector and by the old one (`0a0a94e`), without `-E`: in stereo, about 45 instructions and 10 to 14 ns of user CPU time per 384 kHz input sample, or 0.40 to 0.54% of one core, which raises the user CPU time of the decoder from 6.8 to 6.9% of one core to 7.2 to 7.4%; with `-M`, where the pilot PLL does not run, the two builds used the same CPU time. Why the time per sample is 5 to 7 times that of the isolated benchmark was not determined)
+- [x] Measure the added CPU load (about 2 ns per sample in an isolated benchmark on arm64. 2026-12-24, in the running decoder on an Apple M2 Pro, in stereo without `-E`: about 45 instructions and 10 to 14 ns of user CPU time per 384 kHz input sample, or 0.40 to 0.54% of one core; no difference with `-M`; see "CPU usage test")
 
 `c_off` has already been lowered from 0.5 to 0.3 for fading, before the fading test. 0.3 is still above the 0.13 maximum seen without a pilot. If fading still causes unwanted unlocks, log C and mean I at each unlock to see which of the two conditions caused it.
 
