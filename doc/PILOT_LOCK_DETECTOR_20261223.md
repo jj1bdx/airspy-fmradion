@@ -6,7 +6,7 @@
 
 The 19 kHz pilot lock decision in [airspy-fmradion](https://github.com/jj1bdx/airspy-fmradion) should use the phase coherence of the pilot, not its level. In simulation, the old level-based detector reported stereo 98% of the time on noise alone. The coherence-based detector never did, and it locked onto real pilots in about 71 ms instead of 203 ms.
 
-Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", the `piano_iqtest.wav` run and the empty-channel test are done, and the fading and mono tests are partly done; see the list for what is still open. The PLL loop itself does not change.
+Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", the `piano_iqtest.wav` run and the empty-channel test are done, and the fading and mono tests are partly done; see the list for what is still open, and "Off-air tests" for the results with an Airspy HF+. The PLL loop itself does not change.
 
 ## Problem
 
@@ -77,7 +77,7 @@ Mean I is scaled to equal the pilot amplitude. The gap between the two threshold
 
 The unlock threshold was 0.5 in the simulation and was lowered to 0.3 on 2026-12-24, before any fading test. All simulated results in this memo, including the unlock times under R4 and in Verification, were measured with 0.5 and have not been remeasured with 0.3. A lower threshold can make unlocking slower.
 
-The lock threshold C > 0.7 corresponds to a pilot-to-noise ratio of +3.7 dB in the 550 Hz band, and the unlock threshold C ≤ 0.3 to −3.7 dB. On a weak off-air stereo station (76.5 MHz, 2026-12-24, carrier-to-noise ratio about 9.6 dB with another station 100 kHz below), the pilot was about −2.7 dB above the noise in this band, so the detector locked only briefly and decoded the station almost entirely in mono. The old level-based detector reported stereo 99.3% of the time, with the same pilot level as on an empty channel. The station is too weak to be listened to in stereo, so mono is the intended result, and the lock threshold stays at 0.7.
+The lock threshold C > 0.7 corresponds to a pilot-to-noise ratio of +3.7 dB in the 550 Hz band, and the unlock threshold C ≤ 0.3 to −3.7 dB. On a weak off-air stereo station (76.5 MHz, 2026-12-24, carrier-to-noise ratio about 9.6 dB with another station 100 kHz below), the pilot was about −2.7 dB above the noise in this band, so the detector locked only briefly and decoded the station almost entirely in mono. The old level-based detector reported stereo 99.3% of the time, with the same pilot level as on an empty channel. The station is too weak to be listened to in stereo, so mono is the intended result, and the lock threshold stays at 0.7. See "Weak stereo station: 76.5 MHz" under "Off-air tests".
 
 ### Parameters
 
@@ -188,6 +188,282 @@ False lock is the fraction of time locked with no pilot, after the first second.
 
 The test compiled the real `PilotPhaseLock` class from commit b643f00. Each signal was a full FM modulation and demodulation at 384 kHz with noise-like stereo audio. The pilot had a level of 0.1, a 1 Hz frequency offset and a random starting phase. The simulation had no IF filter, multipath or fading.
 
+## Off-air tests
+
+On 2026-12-24, the coherence-based pilot lock detector (`e4698e9`, `c_off` = 0.3) was compared with the old level-based detector (`0a0a94e`) on four FM stations received with the Airspy HF+: 82.5 and 89.7 MHz (stable), and 81.9 and 85.1 MHz (less stable), on an empty channel at 97.0 MHz, and on an unmodulated 100 MHz carrier from a GPSDO in place of a mono station. Each was recorded once for 120 s, and both builds decoded the same recording.
+
+- Neither detector lost lock after the first lock, at any station.
+- The new detector locked in 63 to 101 ms; the old one in 202 ms.
+- The lowest coherence C was 0.558 (81.9 MHz). No block came near the unlock threshold of 0.3, and none went below the old threshold of 0.5.
+- After both builds had locked (0.19 s), the decoded audio of the two builds was byte-identical at every station.
+- **No fading occurred during the recordings.** No station had a fade of 6 dB or more. This test therefore does not answer whether the detector holds lock through deep fades; it shows only that it does not unlock on these stations under the conditions at the time.
+- Most of the dips in C below 0.7 were caused by splices in the recordings (lost or repeated blocks of samples), not by the radio channel. The detector stayed locked through all of them.
+- **Empty channel (97.0 MHz):** the old detector reported stereo 98.0% of the time and the new one never did. The highest C was 0.113. The noise on this channel was impulsive local interference, not a Gaussian noise floor.
+- **Mono carrier (100.0 MHz, GPSDO):** neither detector locked, and the decoded audio of the two builds was byte-identical. The highest C was 0.119. The signal was so clean that the old detector's level stayed far below its threshold too, so this case does not separate the two detectors.
+- **Weak stereo station (76.5 MHz), tested later with `74a6604`:** the station was received at a C/N of about 9.6 dB, at the FM threshold, with a second stereo station 100 kHz below it. Again no fade of 6 dB or more occurred. The pilot is present, but at about −2.7 dB SNR in the detector's 550 Hz band, so C stayed mostly below 0.3. The new detector reported stereo on 1.1% of the status lines and the old one on 99.3%, with a pilot level equal to that of the empty channel. The new detector decodes this station almost entirely in mono. The station is too weak to be listened to in stereo, so mono is the intended result, and the lock threshold stays at C > 0.7.
+
+### Setup
+
+| Item | Value |
+| --- | --- |
+| Receiver | Airspy HF+, firmware R6.0.1-CD, libairspyhf 1.8.1 |
+| Recording | `airspyhf_rx -z -a 768000 -n 92160000` (120 s, float32 IQ) |
+| Tuning | 192 kHz (Fs/4) below the station, as `AirspyHFSource` tunes at 768 kS/s |
+| Time | 2026-12-24, 01:58:43 to 02:06:45 UTC, one station after another; 97.0 MHz at 02:20:01 to 02:22:01 UTC; 100.0 MHz ending at 02:32:22 UTC |
+| Old build | `0a0a94e` (level-based lock detector) |
+| New build | `e4698e9` (coherence-based lock detector, `c_off` = 0.3) |
+| Decoding | `-m fm -t filesource -c filename=...,freq=<tuned Hz>,srate=768000,raw,format=FLOAT,zero_offset,blklen=4096 -q -R <file>` |
+
+`-z` stops `airspyhf_rx` from sending AGC and LNA commands. airspy-fmradion does not send them either.
+
+Notes on the method:
+
+- The stations were recorded and then decoded, instead of being decoded live, so that both builds received exactly the same signal. With live decoding, the two builds would have run at different times and seen different conditions.
+- `zero_offset` makes the file source use the same Fs/4 converter as the live HF+ path.
+- `blklen=4096` gives blocks of 4096 input samples (2048 IF samples, 5.33 ms), the block size of the live HF+. Lock is checked once per block.
+- The multipath filter (`-E`) was not used.
+
+Both builds were compiled separately, with logging added for this test only. The logging is not committed and does not change the computation.
+
+- **Both builds:** at the end of every block, `PilotPhaseLock::process()` prints the time, the lock state and the pilot level.
+- **New build only:** the block line also gives the lowest and highest C within the block and the latest C and mean I. A separate line is printed at every lock or unlock, with the condition that caused it.
+
+The received channel level was measured from the recordings. The station was shifted to 0 Hz, low-pass filtered at 100 kHz (255-tap Kaiser-windowed sinc), and averaged over the same 4096-sample blocks. The noise reference is a 50 kHz band 228 kHz below the station, where the band was clear.
+
+### Results
+
+#### Signal conditions
+
+| | 82.5 MHz | 89.7 MHz | 81.9 MHz | 85.1 MHz |
+| --- | --- | --- | --- | --- |
+| Channel level, median (dBFS) | −14.3 | −14.5 | −45.2 | −39.4 |
+| Channel minus noise reference (dB) | 70.3 | 71.4 | 35.8 | 42.1 |
+| Standard deviation of the level (dB) | 0.13 | 0.23 | 0.67 | 0.70 |
+| Peak-to-peak in 1 s, median / maximum (dB) | 0.51 / 1.02 | 1.05 / 1.46 | 2.84 / 4.41 | 2.34 / 3.64 |
+| Fades of 6 dB or more / 10 dB or more | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+The 81.9 MHz maximum leaves out the first block, which is a startup transient 13 dB above the median.
+
+The two less stable stations had a lower signal-to-noise ratio and three to five times the level variation of the stable ones. None of them faded deeply.
+
+The level variation is not pure propagation fading. On all four stations, the channel level is strongly anti-correlated with the PLL pilot level (r = −0.84 to −0.97). It is flat during quiet passages and busy otherwise, so it appears to follow the modulation. The cause was not determined.
+
+#### Lock behavior
+
+C and mean I are taken from 1 s after the first lock to the end.
+
+| | 82.5 MHz | 89.7 MHz | 81.9 MHz | 85.1 MHz |
+| --- | --- | --- | --- | --- |
+| First lock, old / new (ms) | 202 / 63 | 202 / 101 | 202 / 101 | 202 / 101 |
+| Unlocks after first lock, old / new | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| Lowest C (time, s) | 0.667 (70.47) | 0.644 (93.56) | 0.558 (107.37) | 0.950 (43.75) |
+| C, 0.1 / 1 / 50 percentiles | 0.932 / 0.996 / 1.000 | 0.714 / 0.992 / 0.997 | 0.784 / 0.959 / 0.990 | 0.959 / 0.972 / 0.992 |
+| Blocks with C < 0.7 / < 0.5 / ≤ 0.3 | 3 / 0 / 0 | 17 / 0 / 0 | 12 / 0 / 0 | 0 / 0 / 0 |
+| Lowest mean I | 0.087 | 0.078 | 0.063 | 0.081 |
+| Lowest pilot level | 0.058 | 0.055 | 0.048 | 0.074 |
+
+"Blocks" are the 22500 blocks of 5.33 ms in each recording. A block's C is the lowest value within the block.
+
+The lowest mean I was 0.063, six times the unlock level of 0.01, so the level condition never came close to causing an unlock. The pilot level reported by the PLL was the same in both builds.
+
+![Channel level and pilot coherence of the four stations](pilot-lock-detector-offair-levels.png)
+
+*Channel level relative to its median (upper panel of each pair) and the lowest C per block in the new build (lower panel), with the lock (0.7) and unlock (0.3) thresholds.*
+
+On 81.9 and 85.1 MHz, C varies between about 0.93 and 1.0 with the channel level, but this variation is far from either threshold.
+
+#### Decoded audio
+
+The `-R` output is 16-bit stereo at 48 kHz, 23,038,988 bytes per station for both builds. At every station, the two outputs differ only in the first 36,876 bytes (0.192 s). In that interval the new detector has already locked and decodes stereo, but the old one has not. From then on, the outputs are byte-identical. On these signals, the new detector changes nothing in the PLL or the stereo decoding except the time of the first lock.
+
+#### Coherence dips and recording splices
+
+Every block with C below 0.7 falls within 10 to 15 ms after a step of about 120 degrees in the pilot phase. None of them coincides with a drop in the channel level: the lowest 1% of C blocks had a channel level within −2.2 dB of the station median.
+
+A search of the IQ data for discontinuities found splices at exact multiples of 2048 samples:
+
+| Station | Splice (s) | Dip in C |
+| --- | --- | --- |
+| 82.5 MHz | 70.453 | Yes, lowest C 0.667 |
+| 89.7 MHz | 26.261, 91.861 | Yes |
+| 81.9 MHz | 107.243, 107.355 | Yes, lowest C 0.558 |
+| 85.1 MHz | 28.675 | No pilot phase step, no dip |
+
+Losing 2048 samples at 768 kS/s shifts the 19 kHz pilot by 120 degrees, which matches the observed phase steps. A loss of 6144 samples would shift it by 360 degrees, which could explain the splice at 85.1 MHz without a dip. The splices are probably lost USB transfers during the recording, but this was not verified. The recording script kept only the last three lines of `airspyhf_rx` output, so any drop message was discarded. For the later 97.0 MHz recording, the full output was kept and `airspyhf_rx` printed no drop or error message; whether it reports dropped transfers at all was not checked.
+
+Two dips at 89.7 MHz, at about 14.45 s and 93.56 s, show the same phase step, but no splice was found in the IQ data. Their cause is unknown.
+
+A phase step of this size is a harder test than most fading, because the PLL must re-acquire the phase. C stayed above 0.55 in every case. A live decode would probably see such steps too, if the USB stream lost data.
+
+#### Empty channel: 97.0 MHz
+
+97.0 MHz carries no station here. The averaged spectrum shows no station in the ±100 kHz channel and no adjacent station whose pilot could fall into it. Within 100 Hz of the channel center and of ±19 kHz, the spectrum is at most 4.2 dB above the local floor, which is less than the interference lines described below.
+
+| | Channel (±100 kHz) | Noise reference (50 kHz, 228 kHz below) |
+| --- | --- | --- |
+| Level, median (dBFS) | −67.2 | −74.0 |
+| Standard deviation (dB) | 3.1 | 3.0 |
+| Minimum / maximum (dBFS) | −77.1 / −62.2 | −82.9 / −68.5 |
+
+The 6.8 dB between the two is about what the bandwidth ratio (4:1, 6 dB) gives, so the channel holds noise only. Its level is 52.9 dB below 82.5 MHz and 22.0 dB below 81.9 MHz; the receiver gain at each frequency was not checked, so these differences may include gain differences.
+
+The noise is not Gaussian. Its fourth moment E|x|⁴ / (E|x|²)² is 40.6, where Gaussian noise gives 2, and its peak is 18 times its rms. It repeats every 49 samples, which gives lines about 6 dB above the floor every 15.6 kHz across the band, and its envelope has components at 38, 50 and 114 Hz. This looks like local electrical interference, for example from a switching power supply or a display; the source was not identified.
+
+| From 1 s to the end | Old build | New build |
+| --- | --- | --- |
+| Time locked (stereo) | 98.0% | 0% |
+| Lock events | 13 (first at 0.202 s) | 0 |
+| Longest locked period | 30.2 s (from 45.4 s) | – |
+| Pilot level, mean / maximum | 0.042 / 0.165 | 0.042 / 0.165 (identical) |
+| Highest C (time) | – | 0.113 (70.54 s) |
+| C, 50 / 99 / 99.9 percentiles of the per-block maximum | – | 0.0004 / 0.055 / 0.091 |
+| Blocks with C > 0.13 / > 0.3 / > 0.5 / > 0.7 | – | 0 / 0 / 0 / 0 |
+| Highest mean I (time) | – | 0.037 (29.79 s) |
+
+The PLL pilot level on noise averaged 0.042, 42 times the old threshold of 0.001. The old detector unlocked only in the 12 blocks (0.054% of all blocks) where the level fell below 0.001, and each time it locked again 0.203 s later. These are the effects described in the design document: an empty channel decoded as stereo, with lock rarely dropped.
+
+The new detector's C stayed below the 0.13 that the simulation found without a pilot, and far below the lock threshold of 0.7. Mean I, however, was above 0.01 in 17% of the blocks and reached 0.037, above the 0.02 lock level. On this noise the level condition alone would not have prevented a false lock; the coherence condition did.
+
+The decoded audio of the two builds differs in 22,275,572 of 23,038,988 bytes, because the old build decoded the noise as stereo and the new one as mono.
+
+![Empty channel at 97.0 MHz: channel level, lock state, coherence and pilot level](pilot-lock-detector-offair-empty.png)
+
+*97.0 MHz, from top: channel level and noise reference; lock state of the old and new builds; the highest C per block in the new build, with the lock (0.7) and unlock (0.3) thresholds and the simulation maximum without a pilot (0.13); the PLL pilot level, with the old threshold (0.001).*
+
+No splice search was possible on this recording: the impulses produce as many discontinuity scores at block boundaries as elsewhere.
+
+#### Mono carrier: 100.0 MHz from a GPSDO
+
+No mono FM station can be received here, so a GPSDO's 100 MHz output was connected to the HF+ through an attenuator. It stands in for a mono station with virtually zero modulation and no pilot. Before recording, a 5 s live run of airspy-fmradion (built from `3b1511b`; audio to `/dev/null`) showed an IF level of −14.9 dB, an audio level of about −91 dB and no stereo detection.
+
+| Item | Value |
+| --- | --- |
+| Carrier level | −14.9 dBFS, within −14.883 to −14.856 dBFS after the first 69 ms |
+| Largest sample, \|I+jQ\| | 0.554 of full scale; no sample above 0.9 |
+| Carrier frequency | +2.27 Hz from nominal (0.023 ppm), drifting from +2.49 to +2.14 Hz |
+| Carrier to noise in ±100 kHz | 56.5 dB (all power other than the carrier) |
+| Strongest spurs | ±2737 Hz at −75 to −77 dBc; ±10.25 Hz at −76 to −77 dBc |
+| Spurs near ±19 kHz / ±38 kHz | −100 dBc / −96 to −97 dBc |
+| Residual FM, rms | 64.3 Hz in ±100 kHz; 4.69 Hz in 1 Hz to 15 kHz |
+| Demodulated 19 kHz line | 0.40 Hz peak deviation, −105.5 dB relative to 75 kHz |
+| Demodulated 38 kHz line | 1.30 Hz peak deviation, −95.2 dB relative to 75 kHz |
+
+The input did not saturate, and the level did not fade. The 0.023 ppm offset agrees with the −0.026 ppm that airspy-fmradion showed live. The first 69 ms are up to 8 dB high, a startup transient. The 19 kHz line in the demodulated signal is about 85 dB weaker than a nominal 7.5 kHz pilot; its source, and that of the 38 kHz line, was not identified.
+
+| From 1 s to the end | Old build | New build |
+| --- | --- | --- |
+| Time locked (stereo) | 0% | 0% |
+| Lock events, including the first second | 0 | 0 |
+| Pilot level, mean / maximum | 0.00002 / 0.00016 | 0.00002 / 0.00016 (identical) |
+| Highest C (time) | – | 0.119 (41.37 s) |
+| C, 50 / 99 / 99.9 percentiles of the per-block maximum | – | 0.0009 / 0.063 / 0.098 |
+| Blocks with C > 0.13 / > 0.3 / > 0.5 / > 0.7 | – | 0 / 0 / 0 / 0 |
+| Highest mean I | – | 0.00002 |
+
+Neither build locked at any time, and the decoded audio of the two builds is byte-identical. The new detector's C stayed below the 0.13 found in simulation without a pilot, though 0.119 is close to it. Mean I was 1000 times below the 0.02 lock level.
+
+The old detector did not lock either, because the demodulated signal was almost silent: its pilot level stayed below 0.00016, at most a sixth of its 0.001 threshold. The old detector's false locks need noise in the demodulated signal, as on the empty channel, which a clean, strong carrier does not produce. A weak mono station would produce such noise and would be the case where the two detectors differ; it could not be tested here.
+
+No drop was found in this recording. Dropping 2048 samples would shift the carrier phase by about 2.1 degrees, against a normal scatter of 0.13 degrees rms between blocks. The only larger steps were within the first 45 ms.
+
+![Unmodulated 100 MHz carrier: channel level, lock state, coherence and pilot level](pilot-lock-detector-offair-mono.png)
+
+*100.0 MHz GPSDO carrier, in the same layout as the empty-channel figure. The rise of the noise reference in the last block is an edge effect of the analysis filter, not part of the recording.*
+
+#### Weak stereo station: 76.5 MHz
+
+This station was recorded and decoded after the change that tracks the lowest coherence in the detector (`d1f15f4`), so the new build is `74a6604`, unmodified. Its status line shows `C=`, the lowest coherence since the previous status line, tracked every 1 ms. No test-only logging was used in either build. The old build is `0a0a94e`, unmodified.
+
+| Item | Value |
+| --- | --- |
+| Time | 2026-12-24, 03:44:07 to 03:46:08 UTC |
+| Recording | as above, tuned to 76.308 MHz; 737,280,000 bytes, no error reported |
+| Decoding | as above, with the status line on (no `-q`); `-f default`, also `-f medium` and `-f narrow` |
+| Status interval | `stat_rate` = 41 blocks of 4096 samples at 768 kS/s, 218.7 ms |
+
+The lock state is known only at the status lines. `main.cpp` samples the stereo state once per status line, so a lock and unlock between two lines is not reported. The pilot level on the old build's status line is a running average that is reset at each acquisition, so its zeros mark re-acquisitions.
+
+The analysis of the recording uses the same level method as above: the station shifted to 0 Hz and low-pass filtered to ±100 kHz, blocks of 4096 samples, and noise from a 50 kHz band 228 kHz below the station, which was clear here (−126.7 dB/Hz). The multiplex was FM-demodulated at 384 kHz without an IF filter, as the decoder's default does, and also with ±100 and ±60 kHz filters. The pilot-to-noise ratio was measured in the detector's 550 Hz band, with an ideal phase reference in place of the PLL.
+
+**Signal.**
+
+| Item | Value |
+| --- | --- |
+| Channel level (±100 kHz) | median −63.7 dBFS; 1st to 99th percentile −65.7 to −61.3 dBFS |
+| C/N in 197 kHz | median 9.6 dB; 1st to 99th percentile 7.2 to 12.1 dB; 10.7 dB in ±75 kHz |
+| Fades | none of 6 dB or more in ±100 kHz; the 1 s means stay within about 1 dB |
+| Adjacent signal | a stereo station 100.1 kHz below, 11 to 12 dB weaker, inside the decoder's default bandwidth |
+| Splices | none found |
+
+The station is weak: a C/N of 9.6 dB is at the FM threshold of 10 to 12 dB. The multiplex noise floor is flat from 16 to 100 kHz instead of rising with frequency, as it does below the threshold. In the band below the pilot, the noise has a kurtosis of 4.7, against 3 for Gaussian noise. The RF noise itself was Gaussian in about 98% of 10 ms windows. Interpretation: the multiplex noise is mainly FM threshold clicks, from thermal noise and the adjacent station. Unlike 97.0 MHz, there was no 15.6 kHz comb.
+
+**Pilot and stereo content.**
+
+| Item | No IF filter (decoder default) | ±100 kHz | ±60 kHz |
+| --- | --- | --- | --- |
+| Pilot deviation | 3.1 kHz | 3.3 kHz | 2.9 kHz |
+| Pilot SNR in 550 Hz | −2.7 dB | −0.8 dB | 0.0 dB |
+| Expected C = SNR / (1 + SNR) | 0.35 | 0.45 | 0.50 |
+
+The pilot line is at 19 kHz, 22 to 24 dB above the local noise at 1 Hz resolution. Its deviation is about half the usual 6 to 7.5 kHz, which is consistent with signal suppression below the threshold. An L−R signal around 38 kHz is present. RDS at 57 kHz was not detected. Over 1 s steps, the pilot SNR without an IF filter ranged from −5.0 to −0.7 dB. The lock threshold C > 0.7 corresponds to +3.7 dB, and the unlock threshold C ≤ 0.3 to −3.7 dB.
+
+**Lock behavior.**
+
+| Build | IF filter | Stereo (status lines after 1 s) | got / lost | `C=` mean, max |
+| --- | --- | --- | --- | --- |
+| Old | default | 99.3% | 5 / 4 | |
+| New | default | 1.1% | 5 / 4 | 0.170, 0.463 |
+| Old | medium (±156 kHz) | 100.0% | 1 / 0 | |
+| New | medium (±156 kHz) | 0.9% | 4 / 4 | 0.178, 0.455 |
+| Old | narrow (±121 kHz) | 99.8% | 2 / 1 | |
+| New | narrow (±121 kHz) | 2.4% | 7 / 6 | 0.228, 0.503 |
+
+- **Old build:** stereo almost throughout, with four re-acquisitions at about 11, 26, 50 and 119 s. Its pilot level averaged 0.042, the same as on the empty channel at 97.0 MHz and less than half of the 0.084 to 0.108 of the four stronger stations.
+- **New build:** mono until 78.9 s, then five short locks of one or two status lines each, the last of which lasted until the end of the recording. The `C=` minima tracked the emulated detector with a correlation of 0.85. The locks coincided with C/N about 0.2 to 1 dB above the median. They are short rises of C above 0.7, not changes of the signal.
+- **IF filter:** the emulation predicted stereo 13% of the time with a ±100 kHz filter and 36% with ±60 kHz. The decoder's `medium` and `narrow` filters are wider and still pass part of the adjacent station, and they changed the result only slightly.
+- **Audio:** the two decodes differ from 0.192 s on, because the old build decodes in stereo and the new one almost entirely in mono.
+
+![76.5 MHz weak stereo station: level, C/N, pilot level, coherence, pilot SNR and multiplex spectrum](pilot-lock-detector-offair-weak.png)
+
+*76.5 MHz, 120 s. (a) Channel level and C/N per block and as 1 s means. (b) The old build's pilot level, with the empty-channel and stereo-station levels for reference. (c) The new build's `C=` (lowest C per status interval), with the lock and unlock thresholds and the stereo state of both builds at each status line. (d) Pilot SNR in 550 Hz per 1 s, without an IF filter and with ±100 and ±60 kHz filters. (e) Multiplex spectrum, averaged over 120 s. The first two panels are both labeled (a).*
+
+Interpretation: on this station, the old detector's stereo decision cannot be told apart from its decision on noise alone, because the pilot level is the same. The new detector finds the pilot but below its lock threshold, so it decodes in mono.
+
+**Decision (2026-12-24):** the station is too weak to be listened to in stereo, so mono is the right result, and the lock threshold stays at C > 0.7. The audio was not compared by measurement (for example the noise in L−R).
+
+### What the tests show and do not show
+
+Shown, on these signals at the time of the tests:
+
+- no unwanted unlock, with a margin of 0.26 or more above `c_off` = 0.3;
+- the level condition (mean I ≤ 0.01) was never close to triggering;
+- lock is 2.0 to 3.2 times faster than with the old detector (63 to 101 ms against 202 ms);
+- the decoded audio is unchanged once both detectors are locked;
+- the detector stays locked through 120-degree pilot phase steps;
+- on an empty channel with impulsive interference, the new detector never locks, where the old one reported stereo 98.0% of the time;
+- on an unmodulated carrier without a pilot, neither detector locks, and the new one leaves the audio unchanged;
+- on a weak stereo station at the FM threshold (76.5 MHz, pilot SNR about −2.7 dB in 550 Hz), the new detector stays mostly in mono, where the old one reports stereo with a pilot level equal to that on noise alone.
+
+Not shown:
+
+- **Deep fading.** No fade of 6 dB or more occurred, at 76.5 MHz either, so the acceptance test "Run on a recording with multipath or fading" in "Limits and acceptance tests" is still open.
+- **Unlock when the pilot or signal is lost.**
+- **A weak or noisy mono station.** The mono test used a clean, strong carrier, on which the old detector does not false-lock either.
+- **An empty channel with Gaussian noise.** The only empty channel tested had impulsive interference. The simulation covered Gaussian noise.
+- **PPS events.** `-P` was not used.
+- **A measurement of the stereo audio quality at a low pilot SNR.** For 76.5 MHz, the station was judged too weak for stereo by listening, and C > 0.7 was kept; the L−R noise was not measured.
+- **Other times and conditions.** There was one 2-minute recording per station, at one time of day.
+- **`c_off` = 0.5.** The simulated value was not tested here. With a lowest C of 0.558 it would also have held lock, but with a margin of only 0.058.
+
+### Next steps
+
+- Find out whether `airspyhf_rx` reports dropped transfers (the full output of the 97.0 MHz recording showed no message), and repeat the station recordings to see whether the splices recur. Record to a fast local disk, or record shorter segments.
+- Record the less stable stations at times or places where fading is known to occur, for example with a different antenna position or during movement, and repeat the comparison.
+- Repeat the mono test with the GPSDO carrier attenuated until the demodulated noise is comparable to that of the empty channel (for example a carrier-to-noise ratio of 10 to 20 dB), and with modulation if a signal generator is available. That is the case where the old detector false-locks.
+- Test an empty channel away from the local interference, for example with the antenna or the receiver moved, to check the Gaussian-noise case.
+
+The recordings were deleted after the analysis.
+
 ## Alternatives considered
 
 Coherence was chosen because it needs no absolute noise calibration and works with the existing PLL.
@@ -211,7 +487,7 @@ Fading is the main untested risk, because it could push C below the 0.3 unlock t
 Before merging:
 
 - [x] Run on `piano_iqtest.wav` and confirm continuous lock (2026-12-24: one lock, no loss, with `c_off` = 0.5 and 0.3)
-- [ ] Run on a recording with multipath or fading, and log the lowest `coherence()` (2026-12-24: four off-air stations received with an Airspy HF+, 120 s each, stayed locked with a lowest C of 0.558, but no fade of 6 dB or more occurred; a fifth, weak station at 76.5 MHz had no fade either, and stayed mostly in mono, as intended; see "Lock rule")
+- [ ] Run on a recording with multipath or fading, and log the lowest `coherence()` (2026-12-24: four off-air stations received with an Airspy HF+, 120 s each, stayed locked with a lowest C of 0.558, but no fade of 6 dB or more occurred; a fifth, weak station at 76.5 MHz had no fade either, and stayed mostly in mono, as intended; see "Off-air tests")
 - [x] Run on an empty channel through the real IF filter, and confirm no lock (2026-12-24: 97.0 MHz with an Airspy HF+, 120 s: no lock, highest C 0.113; the old detector was locked 98.0% of the time. The noise was impulsive local interference, not Gaussian noise)
 - [ ] Run on a mono station, and confirm no lock (2026-12-24: an unmodulated 100 MHz carrier from a GPSDO gave no lock in 120 s, highest C 0.119, but the old detector did not lock on it either; a weak or noisy mono signal is still to be tested)
 - [ ] Confirm that PPS events stop on signal loss and restart after relock (passed in a synthetic test with 2048-sample blocks; not yet run on a recording)
