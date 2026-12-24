@@ -34,6 +34,9 @@ public:
   static constexpr double sample_rate_if = 384000;
   // Bandwidth (30Hz) relative to sample frequency.
   static constexpr double bandwidth_pll = 30 / sample_rate_if;
+  // PilotLockDetector assumes one output per 1 ms at this sample rate.
+  static_assert(sample_rate_if == PilotLockDetector::rate * 1000.0,
+                "PilotLockDetector requires a 384 kHz sample rate");
 
   // Timestamp event produced once every 19000 pilot periods.
   struct PpsEvent {
@@ -58,6 +61,14 @@ public:
 
   // Return detected amplitude of pilot signal.
   double get_pilot_level() const { return 2 * m_pilot_level; }
+
+  // Return the pilot coherence (0 to 1) from the lock detector, updated every
+  // 1 ms; the value is the latest one, not the lowest within a block.
+  double get_pilot_coherence() const { return m_lock_detector.coherence(); }
+
+  // Return the pilot-to-noise power ratio (linear) in a 550 Hz band around
+  // 19 kHz, from the lock detector.
+  double get_pilot_snr() const { return m_lock_detector.snr(); }
 
   // Return calculated frequency error.
   double get_freq_err() const { return m_freq_err; }
