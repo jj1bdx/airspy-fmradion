@@ -146,7 +146,7 @@ m_lock_detector.push(psin, pcos, x);
 3. Remove the `m_lock_cnt` update, together with `m_lock_cnt`, `m_lock_delay` and `minsignal`.
 4. Change the PPS reset condition to `if (!locked())`.
 
-These steps were applied on 2026-12-24. `get_pilot_level()` and the 38 kHz output stay as they are. `PilotLockDetector` also provides `coherence()` for logging and `snr()` for a possible stereo/mono decision, and `PilotPhaseLock` passes them on as `get_pilot_coherence()` and `get_pilot_snr()`. `FmDecoder` does not pass them on yet, so logging the lowest coherence in the fading test still needs a pass-through in `FmDecoder` and output in `main.cpp`. Both accessors return the latest value, which is updated every 1 ms; the lowest value within a block would need a running minimum in the detector.
+These steps were applied on 2026-12-24. `get_pilot_level()` and the 38 kHz output stay as they are. `PilotLockDetector` also provides `coherence()` for logging and `snr()` for a possible stereo/mono decision, and `PilotPhaseLock` and `FmDecoder` pass them on as `get_pilot_coherence()` and `get_pilot_snr()`. The FM status line shows `C=` after the pilot level: the lowest coherence read at the end of each block since the previous status line. The accessors return the latest value, which is updated every 1 ms, so a dip shorter than one block can still be missed; catching it would need a running minimum in the detector. `snr()` is not shown.
 
 ## Verification
 
@@ -269,6 +269,7 @@ public:
       m_locked = c > c_on && m_mean_i > min_level;
     }
   }
+
   // 1: clean pilot in phase; near 0: noise or no lock.
   inline double coherence() const {
     return (m_mean_i > 0 && m_power > 0) ? m_mean_i * m_mean_i / m_power : 0;
