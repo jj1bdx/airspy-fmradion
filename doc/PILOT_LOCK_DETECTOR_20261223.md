@@ -6,7 +6,7 @@
 
 The 19 kHz pilot lock decision in [airspy-fmradion](https://github.com/jj1bdx/airspy-fmradion) should use the phase coherence of the pilot, not its level. In simulation, the old level-based detector reported stereo 98% of the time on noise alone. The coherence-based detector never did, and it locked onto real pilots in about 71 ms instead of 203 ms.
 
-Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", the `piano_iqtest.wav` run and the empty-channel test are done, and the fading, mono and PPS tests are partly done; see the list for what is still open, and "Off-air tests" and "Off-air PPS test" for the results with an Airspy HF+. The PLL loop itself does not change.
+Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", the `piano_iqtest.wav` run, the empty-channel test and the CPU load measurement are done, and the fading, mono and PPS tests are partly done; see the list for what is still open, and "Off-air tests" and "Off-air PPS test" for the results with an Airspy HF+. The PLL loop itself does not change.
 
 ## Problem
 
@@ -634,7 +634,7 @@ Before merging:
 - [x] Run on an empty channel through the real IF filter, and confirm no lock (2026-12-24: 97.0 MHz with an Airspy HF+, 120 s: no lock, highest C 0.113; the old detector was locked 98.0% of the time. The noise was impulsive local interference, not Gaussian noise)
 - [ ] Run on a mono station, and confirm no lock (2026-12-24: an unmodulated 100 MHz carrier from a GPSDO gave no lock in 120 s, highest C 0.119, but the old detector did not lock on it either; a weak or noisy mono signal is still to be tested)
 - [ ] Confirm that PPS events stop on signal loss and restart after relock (passed in a synthetic test with 2048-sample blocks. 2026-12-24, off-air with an Airspy HF+: on 82.5 MHz both detectors wrote the same PPS intervals, with the new one's events 133 ms earlier; on the weak 76.5 MHz station the new detector wrote no PPS events, while the old one restarted the count after each of its 6 relocks. The new detector did not lose lock during a PPS run, so its stop and restart is not yet confirmed on a real signal; see "Off-air PPS test")
-- [ ] Measure the added CPU load (about 2 ns per sample in an isolated benchmark on arm64; not yet measured in the running decoder)
+- [x] Measure the added CPU load (about 2 ns per sample in an isolated benchmark on arm64. 2026-12-24, in the running decoder on an Apple M2 Pro, with the three off-air recordings in `test-files/` decoded by this detector and by the old one (`0a0a94e`), without `-E`: in stereo, about 45 instructions and 10 to 14 ns of user CPU time per 384 kHz input sample, or 0.40 to 0.54% of one core, which raises the user CPU time of the decoder from 6.8 to 6.9% of one core to 7.2 to 7.4%; with `-M`, where the pilot PLL does not run, the two builds used the same CPU time. Why the time per sample is 5 to 7 times that of the isolated benchmark was not determined)
 
 `c_off` has already been lowered from 0.5 to 0.3 for fading, before the fading test. 0.3 is still above the 0.13 maximum seen without a pilot. If fading still causes unwanted unlocks, log C and mean I at each unlock to see which of the two conditions caused it.
 
