@@ -146,7 +146,7 @@ m_lock_detector.push(psin, pcos, x);
 3. Remove the `m_lock_cnt` update, together with `m_lock_cnt`, `m_lock_delay` and `minsignal`.
 4. Change the PPS reset condition to `if (!locked())`.
 
-These steps were applied on 2026-12-24. `get_pilot_level()` and the 38 kHz output stay as they are. `PilotLockDetector` also provides `coherence()` for logging and `snr()` for a possible stereo/mono decision, but `PilotPhaseLock` does not expose them yet. Logging the lowest `coherence()` in the fading test needs an accessor in `PilotPhaseLock`.
+These steps were applied on 2026-12-24. `get_pilot_level()` and the 38 kHz output stay as they are. `PilotLockDetector` also provides `coherence()` for logging and `snr()` for a possible stereo/mono decision, and `PilotPhaseLock` passes them on as `get_pilot_coherence()` and `get_pilot_snr()`. `FmDecoder` does not pass them on yet, so logging the lowest coherence in the fading test still needs a pass-through in `FmDecoder` and output in `main.cpp`. Both accessors return the latest value, which is updated every 1 ms; the lowest value within a block would need a running minimum in the detector.
 
 ## Verification
 
@@ -204,7 +204,7 @@ Fading is the main untested risk, because it could push C below the 0.3 unlock t
 - **Weak pilots:** a station with a pilot level below 0.02 never locks. The nominal level is 0.1.
 - **Lock is not audio quality:** at 0 dB CNR the pilot is detectable, but L−R audio will be very noisy.
 - **Phase at lock:** at 6 dB CNR or better, the PLL was still up to 0.11 rad off when lock was declared. It then continues to settle.
-- **Sample rate:** the decimation and time constants assume 384 kHz.
+- **Sample rate:** the decimation and time constants assume 384 kHz. A `static_assert` in `PilotPhaseLock.h` stops the build if `PilotPhaseLock::sample_rate_if` differs from 384 kHz. It does not check `FmDecoder::sample_rate_if`, which is a separate constant.
 
 Before merging:
 
