@@ -450,7 +450,7 @@ Not shown:
 - **Unlock when the pilot or signal is lost.**
 - **A weak or noisy mono station.** The mono test used a clean, strong carrier, on which the old detector does not false-lock either.
 - **An empty channel with Gaussian noise.** The only empty channel tested had impulsive interference. The simulation covered Gaussian noise.
-- **PPS events.** `-P` was not used.
+- **PPS events.** `-T` was not used in these tests. A later PPS test is summarized in the PPS item of "Limits and acceptance tests".
 - **A measurement of the stereo audio quality at a low pilot SNR.** For 76.5 MHz, the station was judged too weak for stereo by listening, and C > 0.7 was kept; the L−R noise was not measured.
 - **Other times and conditions.** There was one 2-minute recording per station, at one time of day.
 - **`c_off` = 0.5.** The simulated value was not tested here. With a lowest C of 0.558 it would also have held lock, but with a margin of only 0.058.
@@ -490,7 +490,7 @@ Before merging:
 - [ ] Run on a recording with multipath or fading, and log the lowest `coherence()` (2026-12-24: four off-air stations received with an Airspy HF+, 120 s each, stayed locked with a lowest C of 0.558, but no fade of 6 dB or more occurred; a fifth, weak station at 76.5 MHz had no fade either, and stayed mostly in mono, as intended; see "Off-air tests")
 - [x] Run on an empty channel through the real IF filter, and confirm no lock (2026-12-24: 97.0 MHz with an Airspy HF+, 120 s: no lock, highest C 0.113; the old detector was locked 98.0% of the time. The noise was impulsive local interference, not Gaussian noise)
 - [ ] Run on a mono station, and confirm no lock (2026-12-24: an unmodulated 100 MHz carrier from a GPSDO gave no lock in 120 s, highest C 0.119, but the old detector did not lock on it either; a weak or noisy mono signal is still to be tested)
-- [ ] Confirm that PPS events stop on signal loss and restart after relock (passed in a synthetic test with 2048-sample blocks; not yet run on a recording)
+- [ ] Confirm that PPS events stop on signal loss and restart after relock (passed in a synthetic test with 2048-sample blocks. 2026-12-24, off-air with an Airspy HF+, `-T`, 120 s per station, both detectors decoding the same recording: on 82.5 MHz, both wrote 119 events in one run with identical intervals (383999 or 384000 samples at 384 kHz, 0.75 µs RMS from a linear fit), and the new detector's events came a constant 133 ms earlier because it locks earlier; on the weak 76.5 MHz station, the new detector wrote no events, since its longest stereo episode was 0.875 s and an event needs 1 s of lock, while the old detector wrote 116 events in 6 runs and restarted the count after each of its 6 relocks. The new detector did not lose lock during a PPS run, so the stop and restart is confirmed on a real signal only for the old detector)
 - [ ] Measure the added CPU load (about 2 ns per sample in an isolated benchmark on arm64; not yet measured in the running decoder)
 
 `c_off` has already been lowered from 0.5 to 0.3 for fading, before the fading test. 0.3 is still above the 0.13 maximum seen without a pilot. If fading still causes unwanted unlocks, log C and mean I at each unlock to see which of the two conditions caused it.
