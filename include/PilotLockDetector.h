@@ -60,6 +60,9 @@ public:
     m_mean_i += alpha * (signal_i - m_mean_i);
     m_power += alpha * (signal_i * signal_i + signal_q * signal_q - m_power);
     const double c = coherence();
+    if (c < m_coherence_min) {
+      m_coherence_min = c;
+    }
     if (m_locked) {
       m_locked = c > c_off && m_mean_i > 0.5 * min_level;
     } else {
@@ -77,12 +80,18 @@ public:
     return c < 1 ? c / (1 - c) : 1e12;
   }
   inline bool locked() const { return m_locked; }
+  // Lowest coherence since the last reset_coherence_min(); 1 if no update.
+  // Only one reader (the status line) should reset it.
+  inline double coherence_min() const { return m_coherence_min; }
+  // Start a new interval for coherence_min().
+  inline void reset_coherence_min() { m_coherence_min = 1.0; }
 
 private:
   int m_n = 0;
   double m_i[3] = {}, m_q[3] = {};
   double m_ci1 = 0, m_ci2 = 0, m_cq1 = 0, m_cq2 = 0;
   double m_mean_i = 0, m_power = 0;
+  double m_coherence_min = 1.0;
   bool m_locked = false;
 };
 

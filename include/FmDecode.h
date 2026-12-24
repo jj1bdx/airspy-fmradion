@@ -88,6 +88,16 @@ public:
   // detector.
   double get_pilot_snr() const { return m_pilotpll.get_pilot_snr(); }
 
+  // Return the lowest stereo pilot coherence since the last
+  // reset_pilot_coherence_min(), tracked every 1 ms; 0 if stereo is disabled,
+  // because the pilot PLL then does not run.
+  double get_pilot_coherence_min() const {
+    return m_stereo_enabled ? m_pilotpll.get_pilot_coherence_min() : 0.0;
+  }
+
+  // Start a new interval for get_pilot_coherence_min().
+  void reset_pilot_coherence_min() { m_pilotpll.reset_pilot_coherence_min(); }
+
   // Return RMS IF level.
   float get_if_rms() const { return m_if_rms; }
 

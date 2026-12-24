@@ -70,6 +70,15 @@ public:
   // 19 kHz, from the lock detector.
   double get_pilot_snr() const { return m_lock_detector.snr(); }
 
+  // Return the lowest pilot coherence since the last
+  // reset_pilot_coherence_min(), tracked by the lock detector every 1 ms.
+  double get_pilot_coherence_min() const {
+    return m_lock_detector.coherence_min();
+  }
+
+  // Start a new interval for get_pilot_coherence_min().
+  void reset_pilot_coherence_min() { m_lock_detector.reset_coherence_min(); }
+
   // Return calculated frequency error.
   double get_freq_err() const { return m_freq_err; }
 

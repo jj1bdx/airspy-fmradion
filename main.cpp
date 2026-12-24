@@ -1264,9 +1264,6 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
   const unsigned int pilot_level_average_stages = 10;
   MovingAverage<float> pilot_level_average(pilot_level_average_stages, 0.0f);
 
-  // Lowest FM stereo pilot coherence since the last status update.
-  double pilot_coherence_min = 1.0;
-
   // Set when a write to the audio output fails during the run.
   bool output_failed = false;
 
@@ -1493,12 +1490,6 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
 
     // Publish status values for the printer thread if not in quiet mode.
     if (up_printer) {
-      // Read the pilot coherence every block, so that a dip between two
-      // status updates is not missed.
-      if (modtype == ModType::FM) {
-        pilot_coherence_min =
-            std::min(pilot_coherence_min, fm.get_pilot_coherence());
-      }
       if ((block % stat_rate) == 0) {
         // Stereo detection display
         // Use a state machine here
@@ -1533,9 +1524,11 @@ static int run(int argc, char **argv, DataBuffer<IQSample> &source_buffer,
         case ModType::FM:
           status_snapshot.ppm = ppm_average.average();
           status_snapshot.pilot = pilot_level_average.average();
+          // Lowest pilot coherence since the previous status update,
+          // tracked by the lock detector every 1 ms.
           status_snapshot.pilot_coherence =
-              static_cast<float>(pilot_coherence_min);
-          pilot_coherence_min = 1.0;
+              static_cast<float>(fm.get_pilot_coherence_min());
+          fm.reset_pilot_coherence_min();
           break;
         case ModType::NBFM:
           status_snapshot.ppm = ppm_average.average();
