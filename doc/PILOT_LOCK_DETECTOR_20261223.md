@@ -6,7 +6,7 @@
 
 The 19 kHz pilot lock decision in [airspy-fmradion](https://github.com/jj1bdx/airspy-fmradion) should use the phase coherence of the pilot, not its level. In simulation, the old level-based detector reported stereo 98% of the time on noise alone. The coherence-based detector never did, and it locked onto real pilots in about 71 ms instead of 203 ms.
 
-Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", only the `piano_iqtest.wav` run has been done; the detector has not been tested on off-air recordings. The PLL loop itself does not change.
+Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", the `piano_iqtest.wav` run and the empty-channel test are done, and the fading and mono tests are partly done; see the list for what is still open. The PLL loop itself does not change.
 
 ## Problem
 
@@ -209,9 +209,9 @@ Fading is the main untested risk, because it could push C below the 0.3 unlock t
 Before merging:
 
 - [x] Run on `piano_iqtest.wav` and confirm continuous lock (2026-12-24: one lock, no loss, with `c_off` = 0.5 and 0.3)
-- [ ] Run on a recording with multipath or fading, and log the lowest `coherence()`
-- [ ] Run on an empty channel through the real IF filter, and confirm no lock
-- [ ] Run on a mono station, and confirm no lock
+- [ ] Run on a recording with multipath or fading, and log the lowest `coherence()` (2026-12-24: four off-air stations received with an Airspy HF+, 120 s each, stayed locked with a lowest C of 0.558, but no fade of 6 dB or more occurred)
+- [x] Run on an empty channel through the real IF filter, and confirm no lock (2026-12-24: 97.0 MHz with an Airspy HF+, 120 s: no lock, highest C 0.113; the old detector was locked 98.0% of the time. The noise was impulsive local interference, not Gaussian noise)
+- [ ] Run on a mono station, and confirm no lock (2026-12-24: an unmodulated 100 MHz carrier from a GPSDO gave no lock in 120 s, highest C 0.119, but the old detector did not lock on it either; a weak or noisy mono signal is still to be tested)
 - [ ] Confirm that PPS events stop on signal loss and restart after relock (passed in a synthetic test with 2048-sample blocks; not yet run on a recording)
 - [ ] Measure the added CPU load (about 2 ns per sample in an isolated benchmark on arm64; not yet measured in the running decoder)
 
