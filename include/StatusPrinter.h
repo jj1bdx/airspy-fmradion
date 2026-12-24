@@ -39,6 +39,8 @@ struct StatusSnapshot {
   float if_db = 0.0f;
   float af_db = 0.0f;
   float pilot = 0.0f;
+  /// Lowest FM pilot coherence of the blocks since the previous snapshot.
+  float pilot_coherence = 0.0f;
   float agc_db = 0.0f;
   /// Number of stereo detected/lost transitions so far.
   uint32_t stereo_events = 0;

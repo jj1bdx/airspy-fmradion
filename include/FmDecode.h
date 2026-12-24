@@ -79,6 +79,15 @@ public:
   // Return amplitude of stereo pilot (nominal level is 0.1).
   double get_pilot_level() const { return m_pilotpll.get_pilot_level(); }
 
+  // Return the stereo pilot coherence (0 to 1) from the pilot lock detector.
+  double get_pilot_coherence() const {
+    return m_pilotpll.get_pilot_coherence();
+  }
+
+  // Return the stereo pilot-to-noise power ratio (linear) from the pilot lock
+  // detector.
+  double get_pilot_snr() const { return m_pilotpll.get_pilot_snr(); }
+
   // Return RMS IF level.
   float get_if_rms() const { return m_if_rms; }
 

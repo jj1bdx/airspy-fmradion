@@ -377,6 +377,7 @@ set(sfmbase_HEADERS
     include/MultipathFilter.h
     include/NbfmDecode.h
     include/PhaseDiscriminator.h
+    include/PilotLockDetector.h
     include/PilotPhaseLock.h
     include/RealtimeThread.h
     include/RtlSdrSource.h

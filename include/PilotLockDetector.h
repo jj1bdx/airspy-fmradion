@@ -66,6 +66,7 @@ public:
       m_locked = c > c_on && m_mean_i > min_level;
     }
   }
+
   // 1: clean pilot in phase; near 0: noise or no lock.
   inline double coherence() const {
     return (m_mean_i > 0 && m_power > 0) ? m_mean_i * m_mean_i / m_power : 0;

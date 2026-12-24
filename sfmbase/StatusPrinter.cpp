@@ -124,8 +124,8 @@ void StatusPrinter::print() {
   case ModType::FM:
     fmt::print(stderr,
                "\rblk={:11}:ppm={:+7.3f}:IF={:+6.1f}dB:AF={:+6.1f}dB:"
-               "Pilot= {:8.6f}",
-               s.block, s.ppm, s.if_db, s.af_db, s.pilot);
+               "Pilot={:8.6f}:C={:6.4f}",
+               s.block, s.ppm, s.if_db, s.af_db, s.pilot, s.pilot_coherence);
     break;
   case ModType::NBFM:
     fmt::print(stderr, "\rblk={:11}:ppm={:+7.3f}:IF={:+6.1f}dB:AF={:+6.1f}dB",
