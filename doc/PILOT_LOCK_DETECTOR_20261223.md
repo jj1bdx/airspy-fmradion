@@ -6,7 +6,7 @@
 
 The 19 kHz pilot lock decision in [airspy-fmradion](https://github.com/jj1bdx/airspy-fmradion) should use the phase coherence of the pilot, not its level. In simulation, the old level-based detector reported stereo 98% of the time on noise alone. The coherence-based detector never did, and it locked onto real pilots in about 71 ms instead of 203 ms.
 
-Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", the `piano_iqtest.wav` run and the empty-channel test are done, and the fading and mono tests are partly done; see the list for what is still open, and "Off-air tests" for the results with an Airspy HF+. The PLL loop itself does not change.
+Status: simulated, then integrated into `PilotPhaseLock` on 2026-12-24 as `include/PilotLockDetector.h`. Of the acceptance tests listed under "Limits and acceptance tests", the `piano_iqtest.wav` run and the empty-channel test are done, and the fading, mono and PPS tests are partly done; see the list for what is still open, and "Off-air tests" and "Off-air PPS test" for the results with an Airspy HF+. The PLL loop itself does not change.
 
 ## Problem
 
@@ -450,7 +450,7 @@ Not shown:
 - **Unlock when the pilot or signal is lost.**
 - **A weak or noisy mono station.** The mono test used a clean, strong carrier, on which the old detector does not false-lock either.
 - **An empty channel with Gaussian noise.** The only empty channel tested had impulsive interference. The simulation covered Gaussian noise.
-- **PPS events.** `-T` was not used in these tests. A later PPS test is summarized in the PPS item of "Limits and acceptance tests".
+- **PPS events.** `-T` was not used in these tests; see "Off-air PPS test".
 - **A measurement of the stereo audio quality at a low pilot SNR.** For 76.5 MHz, the station was judged too weak for stereo by listening, and C > 0.7 was kept; the L−R noise was not measured.
 - **Other times and conditions.** There was one 2-minute recording per station, at one time of day.
 - **`c_off` = 0.5.** The simulated value was not tested here. With a lowest C of 0.558 it would also have held lock, but with a margin of only 0.058.
@@ -461,6 +461,149 @@ Not shown:
 - Record the less stable stations at times or places where fading is known to occur, for example with a different antenna position or during movement, and repeat the comparison.
 - Repeat the mono test with the GPSDO carrier attenuated until the demodulated noise is comparable to that of the empty channel (for example a carrier-to-noise ratio of 10 to 20 dB), and with modulation if a signal generator is available. That is the case where the old detector false-locks.
 - Test an empty channel away from the local interference, for example with the antenna or the receiver moved, to check the Gaussian-noise case.
+
+The recordings were deleted after the analysis.
+
+## Off-air PPS test
+
+On 2026-12-24, the PPS (pulse-per-second) output (`-T`) of the coherence-based pilot lock detector (`74a6604`, the same code as `d1f15f4`) was compared with that of the old level-based detector (`0a0a94e`) on two FM stations received with the Airspy HF+. 82.5 MHz is a strong, stable station. 76.5 MHz is a weak station near the FM threshold. Each station was recorded once for 120 s, and both builds decoded the same recording.
+
+- **82.5 MHz:** both builds wrote 119 PPS events in one run with no restart. The intervals between events are identical in the two builds (mean 383999.695 samples at 384 kHz, all 383999 or 384000). The new build's events come 51213 or 51214 samples (133.37 ms) earlier, because it locks earlier. The offset is constant to within 1 sample for the whole recording. This is 2534.0 pilot cycles, so the two builds count from different pilot cycles.
+- **76.5 MHz:** the new build wrote no PPS event. It reported stereo on 39 short episodes, the longest 0.875 s, and an event needs 1 s of continuous lock. The old build wrote 116 events in 6 runs; it lost lock 6 times, and the PPS count restarted at 0 after each relock, 0.83 to 0.98 s after the stereo episode started.
+- The old build's PPS events on 76.5 MHz did follow the station's pilot. Their mean interval (+24 to +25 ppm against 384000 samples) agrees with the pilot frequency measured from the IQ data (18999.538 Hz, −24.3 ppm against the HF+ clock). The scatter is larger than on 82.5 MHz: an RMS residual of 3.1 to 32.8 µs per run (0.75 µs on 82.5 MHz), and up to 106 µs at one event.
+- After both builds had locked on 82.5 MHz (0.192 s), the decoded audio of the two builds was byte-identical.
+- The 76.5 MHz recording probably lost one block of 2048 input samples at 67.88 s (a pilot phase step of about −122 degrees; one lost block gives −120). The old build stayed locked through it. The new build was not locked at that time, so this recording does not test the new build against a splice.
+- **What is not yet shown:** the new build did not lose lock after a PPS run on either station, so "PPS events stop on signal loss and restart after relock" is confirmed on a real signal only for the old build. For the new build, this test shows only that a weak pilot produces no PPS events at all.
+
+### Setup
+
+| Item | Value |
+| --- | --- |
+| Receiver | Airspy HF+, firmware R6.0.1-CD, libairspyhf 1.8.1 |
+| Recording | `airspyhf_rx -z -a 768000 -n 92160000` (120 s, float32 IQ) |
+| Tuning | 192 kHz (Fs/4) below the station: 82.308 and 76.308 MHz |
+| Time | 82.5 MHz: 05:40:28 to 05:42:28 UTC; 76.5 MHz: 05:42:33 to 05:44:33 UTC (2026-12-24) |
+| Old build | `0a0a94e` (level-based lock detector), unmodified, built in a scratch worktree |
+| New build | `74a6604` (coherence-based lock detector, `c_on` = 0.7, `c_off` = 0.3) |
+| Decoding | `-m fm -t filesource -c filename=...,freq=<tuned Hz>,srate=768000,raw,format=FLOAT,zero_offset,blklen=4096 -R <audio> -T <pps file>` |
+
+`airspyhf_rx` printed no drop or error message for either recording. Its full output was checked.
+
+Neither build had test logging added this time. The results come from the PPS files, the status lines on stderr (one every 41 blocks, 0.219 s), the decoded audio, and the IQ recordings.
+
+#### The PPS file
+
+Each line of the `-T` file is `pps_index sample_index unix_time if_level`.
+
+- `sample_index` counts demodulator samples at 384 kHz from the start of the file.
+- An event is emitted every 19000 pilot cycles counted by the PLL (nominally 1 s), and only while the pilot is locked.
+- After a loss of lock, `pps_index` and the pilot cycle count restart at 0, so the first event of a new run comes about 1 s after the relock.
+- `unix_time` is the wall clock at decoding time. With a file source it does not relate to the time of reception, so it was not used.
+
+The PLL is the same in both builds. Only the lock decision differs, and the lock decision sets when PPS counting starts and when it is reset.
+
+### Results
+
+#### PPS runs
+
+| | Events | Runs | First event (s) | Last event (s) |
+| --- | --- | --- | --- | --- |
+| 82.5 MHz, new | 119 | 1 | 1.063 | 119.063 |
+| 82.5 MHz, old | 119 | 1 | 1.197 | 119.197 |
+| 76.5 MHz, new | 0 | 0 | | |
+| 76.5 MHz, old | 116 | 6 | 1.197 | 119.072 |
+
+Runs of the old build on 76.5 MHz:
+
+| Run | First to last event (s) | Events | Gap from previous run (s) | Stereo episode (s) | First event after episode start (s) |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 1.197 to 60.198 | 60 | | 0.219 to 60.571 | 0.978 |
+| 1 | 61.725 to 78.725 | 18 | 1.527 | 60.789 to 79.595 | 0.935 |
+| 2 | 80.754 to 92.754 | 13 | 2.029 | 79.813 to 92.933 | 0.941 |
+| 3 | 94.135 to 97.136 | 4 | 1.381 | 93.152 to 97.525 | 0.983 |
+| 4 | 98.610 to 100.610 | 3 | 1.475 | 97.744 to 101.024 | 0.866 |
+| 5 | 102.071 to 119.072 | 18 | 1.461 | 101.243 to 119.611 | 0.829 |
+
+Each run lies within one stereo episode. A seventh episode (119.829 s to the end) was too short for an event. The episode times have the 0.219 s resolution of the status lines, so the delays in the last column are uncertain by that much.
+
+#### PPS intervals
+
+Intervals between consecutive events within a run, in samples at 384 kHz:
+
+| | Count | Mean | Std | Min | Max | Mean vs 384000 (ppm) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 82.5 MHz, new | 118 | 383999.695 | 0.462 | 383999 | 384000 | −0.794 |
+| 82.5 MHz, old | 118 | 383999.695 | 0.462 | 383999 | 384000 | −0.794 |
+| 76.5 MHz, old, all runs | 110 | 384009.591 | 5.615 | 383985 | 384049 | +24.976 |
+
+Linear fit of `sample_index` against `pps_index`, per run:
+
+| | Slope (ppm vs 384000) | RMS residual (µs) | Max residual (µs) |
+| --- | --- | --- | --- |
+| 82.5 MHz, new | −0.793 | 0.76 | 1.34 |
+| 82.5 MHz, old | −0.793 | 0.75 | 1.26 |
+| 76.5 MHz, old, run 0 (60 events) | +24.320 | 4.40 | 12.53 |
+| run 1 (18) | +24.902 | 13.47 | 46.74 |
+| run 2 (13) | +23.895 | 3.90 | 6.78 |
+| run 3 (4) | +42.708 | 8.26 | 13.80 |
+| run 4 (3) | +24.740 | 3.07 | 4.34 |
+| run 5 (18) | +23.884 | 32.78 | 106.45 |
+
+On 82.5 MHz, the PPS timing scatter is below one sample (2.6 µs), the resolution of `sample_index`. The ppm figures compare the station's pilot with the HF+ sample clock; this test cannot tell which of the two is off. The 76.5 MHz pilot is about 25 ppm (0.47 Hz) lower than the 82.5 MHz pilot against the same clock, which is within the ±2 Hz allowed for the pilot. PPS markers taken from that station would therefore run about 25 ppm slow if the 82.5 MHz pilot is accurate.
+
+Two intervals of the old build on 76.5 MHz differ from the median (384009) by more than 20 samples: −24 samples at 104.07 to 105.07 s and +40 samples at 118.07 to 119.07 s. The IQ data shows no splice at either time; the pilot phase there varies within its noise.
+
+![PPS interval deviation from 384000 samples](pilot-lock-detector-pps-intervals.png)
+
+#### 82.5 MHz: old against new
+
+Pairing the events by `pps_index` (0 to 118 in both files), the old build's `sample_index` minus the new build's is 51213 (67 events) or 51214 (52 events): mean 51213.437 samples, 133.368 ms, or 2533.998 pilot cycles. The intervals of the two builds are the same, so the PLL ran identically in both builds after lock, and only the start of PPS counting differs.
+
+The new build's first event at 1.063 s matches its lock at 63 ms, found in "Off-air tests". The old build locks after a fixed 0.2 s, so its first event is at 1.197 s on both stations.
+
+#### 76.5 MHz: stereo state and coherence
+
+| | Status lines in stereo | Episodes | Longest episode | Median episode |
+| --- | --- | --- | --- | --- |
+| 82.5 MHz, new | 548 of 549 (99.8%) | 1 | 119.8 s | |
+| 82.5 MHz, old | 548 of 549 (99.8%) | 1 | 119.8 s | |
+| 76.5 MHz, new | 63 of 549 (11.5%) | 39 | 0.875 s (4 lines) | 0.219 s (1 line) |
+| 76.5 MHz, old | 542 of 549 (98.7%) | 7 | 60.4 s | 13.1 s |
+
+`C=` on the new build's 76.5 MHz status lines (the lowest coherence since the previous line):
+
+| | 1% | 10% | 50% | 90% | 99% | Max |
+| --- | --- | --- | --- | --- | --- | --- |
+| All 549 lines | 0.000 | 0.020 | 0.131 | 0.310 | 0.839 | 0.950 |
+| 63 lines in stereo | 0.089 | 0.165 | 0.353 | 0.787 | 0.945 | 0.950 |
+
+8 lines had `C=` above 0.7 and 61 above 0.3. A line in stereo can show a value from 0.3 to 0.7, because lock is kept until C falls to 0.3. It can also show a value of 0.3 or less, because `C=` is the lowest value over 0.219 s and the detector updates its lock state every 1 ms: the lowest value came before the lock within that interval. On 82.5 MHz, `C=` stayed at 0.9969 or higher from the fourth status line on.
+
+In the earlier recording of 76.5 MHz in "Off-air tests", made at another time, the new build reported stereo on 1.1% of the status lines; here it reported 11.5%. The C/N of this recording was not measured, so the difference is not explained.
+
+![76.5 MHz: stereo state, old PPS events and coherence](pilot-lock-detector-pps-765.png)
+
+#### Decoded audio
+
+- 82.5 MHz: the two builds differ only from 0.059 to 0.192 s, while the new build was in stereo and the old one not yet. The files are identical after 0.192 s.
+- 76.5 MHz: 4993919 of 5759747 frames differ, from 0.192 s to 119.845 s, because the old build decodes in stereo almost all the time and the new one mostly in mono.
+
+#### Pilot phase steps in the IQ data
+
+The pilot was extracted from the FM-demodulated IQ data and searched for phase steps.
+
+- 82.5 MHz: no step over 30 degrees. The largest change was 24.5 degrees over 2 ms, 1.5 degrees over 10 ms windows and 0.9 degrees over 0.5 s windows.
+- 76.5 MHz: over short windows (2 and 10 ms), the noise crosses 30 degrees hundreds of times, so these windows are not usable. Over 0.5 s windows, with the pilot frequency offset removed, only one step exceeds 60 degrees: −132 degrees at 67.91 s. A fit with a common slope on both sides gives −121.6 to −126.7 degrees at 67.88 s (fit spans of ±5 to ±20 s). One lost block of 2048 input samples shifts the pilot by −120 degrees, so this is probably a lost block. The PPS interval containing it (67.725 to 68.725 s) was 384018 samples, 9 above the median, and the old build did not lose lock.
+
+A lost or repeated block does not change a PPS interval by the length of the block. The PLL counts received pilot cycles, so only the fraction of a cycle lost shows in the interval (about 6.7 samples for one block of 2048 input samples). In a live decode, the same loss would also put the PPS events 2.67 ms late against real time; the `unix_time` column could show that, `sample_index` cannot. A loss of exactly 3 blocks (6144 samples, 152 whole pilot cycles) leaves no phase step and cannot be found with this method.
+
+### What the test shows and does not show
+
+- On a strong, stable station, the new detector gives the same PPS intervals as the old one, starts 133 ms earlier, and does not restart the count.
+- On a weak station, the new detector produces no PPS events. The old one produced events that followed the pilot, with 3 to 33 µs RMS scatter per run, and restarted the count 6 times in 120 s.
+- The new build's behavior at a loss of lock in the middle of a PPS run was not observed on a real signal. It passed in a synthetic test with 2048-sample blocks. A test needs a station that the new detector holds for more than 1 s and then loses, for example a deep fade or a signal switched off during a live run.
+- The channel level was not measured this time, so whether a fade of 6 dB or more occurred is not known.
+- The splice at 67.88 s in the 76.5 MHz recording fell where the new build was unlocked, so it does not test the new build.
 
 The recordings were deleted after the analysis.
 
@@ -490,7 +633,7 @@ Before merging:
 - [ ] Run on a recording with multipath or fading, and log the lowest `coherence()` (2026-12-24: four off-air stations received with an Airspy HF+, 120 s each, stayed locked with a lowest C of 0.558, but no fade of 6 dB or more occurred; a fifth, weak station at 76.5 MHz had no fade either, and stayed mostly in mono, as intended; see "Off-air tests")
 - [x] Run on an empty channel through the real IF filter, and confirm no lock (2026-12-24: 97.0 MHz with an Airspy HF+, 120 s: no lock, highest C 0.113; the old detector was locked 98.0% of the time. The noise was impulsive local interference, not Gaussian noise)
 - [ ] Run on a mono station, and confirm no lock (2026-12-24: an unmodulated 100 MHz carrier from a GPSDO gave no lock in 120 s, highest C 0.119, but the old detector did not lock on it either; a weak or noisy mono signal is still to be tested)
-- [ ] Confirm that PPS events stop on signal loss and restart after relock (passed in a synthetic test with 2048-sample blocks. 2026-12-24, off-air with an Airspy HF+, `-T`, 120 s per station, both detectors decoding the same recording: on 82.5 MHz, both wrote 119 events in one run with identical intervals (383999 or 384000 samples at 384 kHz, 0.75 µs RMS from a linear fit), and the new detector's events came a constant 133 ms earlier because it locks earlier; on the weak 76.5 MHz station, the new detector wrote no events, since its longest stereo episode was 0.875 s and an event needs 1 s of lock, while the old detector wrote 116 events in 6 runs and restarted the count after each of its 6 relocks. The new detector did not lose lock during a PPS run, so the stop and restart is confirmed on a real signal only for the old detector)
+- [ ] Confirm that PPS events stop on signal loss and restart after relock (passed in a synthetic test with 2048-sample blocks. 2026-12-24, off-air with an Airspy HF+: on 82.5 MHz both detectors wrote the same PPS intervals, with the new one's events 133 ms earlier; on the weak 76.5 MHz station the new detector wrote no PPS events, while the old one restarted the count after each of its 6 relocks. The new detector did not lose lock during a PPS run, so its stop and restart is not yet confirmed on a real signal; see "Off-air PPS test")
 - [ ] Measure the added CPU load (about 2 ns per sample in an isolated benchmark on arm64; not yet measured in the running decoder)
 
 `c_off` has already been lowered from 0.5 to 0.3 for fading, before the fading test. 0.3 is still above the 0.13 maximum seen without a pilot. If fading still causes unwanted unlocks, log C and mean I at each unlock to see which of the two conditions caused it.
