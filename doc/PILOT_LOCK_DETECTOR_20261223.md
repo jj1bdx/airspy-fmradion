@@ -146,7 +146,7 @@ m_lock_detector.push(psin, pcos, x);
 3. Remove the `m_lock_cnt` update, together with `m_lock_cnt`, `m_lock_delay` and `minsignal`.
 4. Change the PPS reset condition to `if (!locked())`.
 
-These steps were applied on 2026-12-24. `get_pilot_level()` and the 38 kHz output stay as they are. `PilotLockDetector` also provides `coherence()` for logging and `snr()` for a possible stereo/mono decision, and `PilotPhaseLock` and `FmDecoder` pass them on as `get_pilot_coherence()` and `get_pilot_snr()`. The FM status line shows `C=` after the pilot level: the lowest coherence read at the end of each block since the previous status line. The accessors return the latest value, which is updated every 1 ms, so a dip shorter than one block can still be missed; catching it would need a running minimum in the detector. `snr()` is not shown.
+These steps were applied on 2026-12-24. `get_pilot_level()` and the 38 kHz output stay as they are. `PilotLockDetector` also provides `coherence()` for logging and `snr()` for a possible stereo/mono decision, and `PilotPhaseLock` and `FmDecoder` pass them on as `get_pilot_coherence()` and `get_pilot_snr()`. The FM status line shows `C=` after the pilot level, for example `Pilot= 0.103847:C= 0.9996`: the lowest coherence read at the end of each block since the previous status line. The accessors return the latest value, which is updated every 1 ms, so a dip shorter than one block can still be missed; catching it would need a running minimum in the detector. `snr()` is not shown.
 
 ## Verification
 
